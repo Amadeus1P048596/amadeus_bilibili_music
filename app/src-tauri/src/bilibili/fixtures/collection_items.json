@@ -1,0 +1,45 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "aids": [201, 202],
+    "archives": [
+      {
+        "aid": 201,
+        "bvid": "BV1fixture03",
+        "ctime": 1700000000,
+        "duration": 240,
+        "pic": "https://i0.hdslb.com/fixture-archive.jpg",
+        "pubdate": 1700000010,
+        "state": 0,
+        "title": "Fixture collection video"
+      },
+      {
+        "aid": 202,
+        "bvid": "",
+        "ctime": 1700000020,
+        "duration": 0,
+        "pic": "",
+        "pubdate": 0,
+        "state": -1,
+        "title": "Unknown remote state"
+      }
+    ],
+    "meta": {
+      "category": 0,
+      "cover": "https://archive.biliimg.com/fixture-season.jpg",
+      "description": "Synthetic collection",
+      "mid": 42,
+      "name": "Fixture collection",
+      "ptime": 1700000000,
+      "season_id": 2001,
+      "total": 2
+    },
+    "page": {
+      "page_num": 1,
+      "page_size": 30,
+      "total": 2
+    }
+  }
+}

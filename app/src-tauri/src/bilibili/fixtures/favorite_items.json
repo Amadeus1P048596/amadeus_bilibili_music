@@ -1,0 +1,74 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "info": {
+      "id": 1001,
+      "fid": 10,
+      "mid": 42,
+      "title": "Fixture favorites",
+      "cover": "https://i0.hdslb.com/fixture-cover.jpg",
+      "intro": "Synthetic contract fixture",
+      "media_count": 3
+    },
+    "medias": [
+      {
+        "id": 101,
+        "type": 2,
+        "title": "Fixture multipart video",
+        "cover": "https://i0.hdslb.com/fixture-video.jpg",
+        "intro": "Synthetic video",
+        "page": 2,
+        "duration": 321,
+        "upper": {
+          "mid": 7,
+          "name": "Fixture uploader",
+          "face": "https://i0.hdslb.com/fixture-face.jpg"
+        },
+        "attr": 0,
+        "pubtime": 1700000000,
+        "fav_time": 1700000100,
+        "bv_id": "BV1fixture01",
+        "bvid": "BV1fixture01",
+        "ugc": {
+          "first_cid": 7001
+        }
+      },
+      {
+        "id": 102,
+        "type": 2,
+        "title": "Unavailable fixture video",
+        "cover": "",
+        "intro": "",
+        "page": 1,
+        "duration": 0,
+        "upper": null,
+        "attr": 9,
+        "pubtime": 0,
+        "fav_time": 1700000200,
+        "bv_id": "",
+        "bvid": "",
+        "ugc": null
+      },
+      {
+        "id": 103,
+        "type": 12,
+        "title": "Legacy audio resource",
+        "cover": "",
+        "intro": "",
+        "page": 1,
+        "duration": 180,
+        "upper": null,
+        "attr": 0,
+        "pubtime": 1700000300,
+        "fav_time": 1700000400,
+        "bv_id": "BV1fixture02",
+        "bvid": "BV1fixture02",
+        "ugc": null
+      }
+    ],
+    "has_more": false,
+    "ttl": 1700000500
+  }
+}

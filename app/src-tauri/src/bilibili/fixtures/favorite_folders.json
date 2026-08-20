@@ -1,0 +1,29 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "count": 2,
+    "list": [
+      {
+        "id": 1001,
+        "fid": 10,
+        "mid": 42,
+        "attr": 0,
+        "title": "Fixture favorites",
+        "fav_state": 0,
+        "media_count": 2
+      },
+      {
+        "id": 1002,
+        "fid": 11,
+        "mid": 42,
+        "attr": 0,
+        "title": "Fixture archive",
+        "fav_state": 0,
+        "media_count": 0
+      }
+    ],
+    "season": null
+  }
+}

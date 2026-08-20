@@ -1,0 +1,33 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "quality": 32,
+    "format": "flv480",
+    "timelength": 2055000,
+    "dash": {
+      "audio": [
+        {
+          "id": 30280,
+          "baseUrl": "https://example.invalid/audio.m4s",
+          "backupUrl": ["https://backup.example.invalid/audio.m4s"],
+          "bandwidth": 132000,
+          "mimeType": "audio/mp4",
+          "codecs": "mp4a.40.2"
+        }
+      ],
+      "flac": {
+        "display": true,
+        "audio": {
+          "id": 30251,
+          "baseUrl": "https://example.invalid/hires.m4s",
+          "backupUrl": [],
+          "bandwidth": 1500000,
+          "mimeType": "audio/mp4",
+          "codecs": "fLaC"
+        }
+      }
+    }
+  }
+}

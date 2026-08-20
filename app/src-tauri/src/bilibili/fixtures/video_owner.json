@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "bvid": "BV1fixtureOwner",
+    "owner": {
+      "mid": 42,
+      "name": "Fixture uploader",
+      "face": "https://i0.hdslb.com/fixture-owner.jpg"
+    }
+  }
+}

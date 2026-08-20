@@ -1,0 +1,13 @@
+.DS_Store
+app/node_modules/
+app/dist/
+app/src-tauri/target/
+app/.vite/
+*.log
+.env
+.env.*
+!.env.example
+backups/
+releases/
+work/
+assets/brand/amadeus-icon-worldline-master.png

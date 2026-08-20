@@ -1,0 +1,70 @@
+# Experimental Windows build evidence only.
+# The artifact is unsigned, debug-only, and has not been validated on Windows hardware.
+name: Windows experimental build (unverified)
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-experimental:
+    name: Unsigned debug bundle (not device-tested)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js with npm cache
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Cache Cargo dependencies and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/src-tauri/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('app/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Type-check and build frontend
+        run: npm run build
+
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+
+      - name: Check Rust code
+        run: cargo check --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Build unsigned Tauri debug NSIS bundle
+        run: npm run tauri -- build --debug --bundles nsis --no-sign --ci
+
+      - name: Upload experimental unsigned Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: amadeus-windows-experimental-unsigned-debug
+          path: app/src-tauri/target/debug/bundle/nsis/*.exe
+          if-no-files-found: error

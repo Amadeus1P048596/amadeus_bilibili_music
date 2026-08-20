@@ -1,0 +1,37 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": [
+    {
+      "aid": 101,
+      "bvid": "BV1related01",
+      "title": "Synthetic related video",
+      "owner": {
+        "mid": 42,
+        "name": "Synthetic uploader",
+        "face": "https://example.invalid/avatar.jpg"
+      },
+      "duration": 245,
+      "pic": "https://example.invalid/cover.jpg",
+      "desc": "Synthetic contract fixture",
+      "pubdate": 1700000000,
+      "state": 0,
+      "cid": 999999
+    },
+    {
+      "aid": 102,
+      "bvid": "BV1related02",
+      "title": "Synthetic unknown-state video",
+      "owner": {
+        "mid": 43,
+        "name": "Another uploader"
+      },
+      "duration": 180,
+      "pic": "https://example.invalid/cover-2.jpg",
+      "desc": "",
+      "pubdate": 1700000100,
+      "state": -1
+    }
+  ]
+}

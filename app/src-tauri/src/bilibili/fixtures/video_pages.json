@@ -1,0 +1,21 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": [
+    {
+      "cid": 62131,
+      "page": 1,
+      "from": "vupload",
+      "part": "Fixture Part",
+      "duration": 2055,
+      "vid": "",
+      "weblink": "",
+      "dimension": {
+        "width": 480,
+        "height": 360,
+        "rotate": 0
+      }
+    }
+  ]
+}

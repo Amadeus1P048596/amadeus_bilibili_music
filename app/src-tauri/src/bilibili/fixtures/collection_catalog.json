@@ -1,0 +1,31 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "items_lists": {
+      "page": {
+        "page_num": 1,
+        "page_size": 20,
+        "total": 2
+      },
+      "seasons_list": [
+        {
+          "archives": [],
+          "meta": {
+            "category": 0,
+            "cover": "https://archive.biliimg.com/fixture-season.jpg",
+            "description": "Synthetic collection",
+            "mid": 42,
+            "name": "Fixture collection",
+            "ptime": 1700000000,
+            "season_id": 2001,
+            "total": 2
+          },
+          "recent_aids": []
+        }
+      ],
+      "series_list": []
+    }
+  }
+}

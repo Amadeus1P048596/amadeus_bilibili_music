@@ -1,0 +1,12 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "url": "https://passport.biligame.com/crossDomain?DedeUserID=42&DedeUserID__ckMd5=fixture-md5&SESSDATA=fixture-session&bili_jct=fixture-csrf&gourl=https%3A%2F%2Fwww.bilibili.com%2F",
+    "refresh_token": "fixture-refresh-token",
+    "timestamp": 1786413600,
+    "code": 0,
+    "message": ""
+  }
+}

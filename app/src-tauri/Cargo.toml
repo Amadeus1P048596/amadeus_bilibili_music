@@ -1,0 +1,51 @@
+[package]
+name = "amadeus"
+version = "0.1.0"
+description = "Amadeus cross-platform Bilibili music client"
+authors = ["Amadeus1P048596"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/Amadeus1P048596/amadeus_bilibili_music"
+homepage = "https://github.com/Amadeus1P048596/amadeus_bilibili_music"
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "amadeus_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+cc = "1"
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+getrandom = "0.3"
+url = "2"
+dirs = "6"
+sha2 = "0.10"
+md5 = "0.7"
+tempfile = "3"
+keyring-core = "1.0"
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.1", default-features = false, features = ["keychain"] }
+souvlaki = { version = "0.8.3", default-features = false }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+notify = "8.2.0"

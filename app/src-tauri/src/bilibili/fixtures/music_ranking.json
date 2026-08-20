@@ -1,0 +1,30 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "note": "动态更新",
+    "list": [
+      {
+        "bvid": "BV1musicRank1",
+        "aid": 101,
+        "title": "热门音乐一",
+        "pic": "http://i1.hdslb.com/bfs/archive/rank-one.jpg",
+        "duration": 245,
+        "desc": "音乐区热门稿件",
+        "pubdate": 1760000000,
+        "owner": { "mid": 201, "name": "热门音乐 UP 一" }
+      },
+      {
+        "bvid": "BV1musicRank2",
+        "aid": 102,
+        "title": "热门音乐二",
+        "pic": "//i2.hdslb.com/bfs/archive/rank-two.jpg",
+        "duration": 3661,
+        "desc": "多分 P 音乐合集",
+        "pubdate": 1760000100,
+        "owner": { "mid": 202, "name": "热门音乐 UP 二" }
+      }
+    ]
+  }
+}

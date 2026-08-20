@@ -1,0 +1,44 @@
+{
+  "name": "amadeus",
+  "private": true,
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "author": "Amadeus1P048596",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Amadeus1P048596/amadeus_bilibili_music.git"
+  },
+  "homepage": "https://github.com/Amadeus1P048596/amadeus_bilibili_music",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "release:macos:preflight": "zsh ../scripts/check-macos-distribution-readiness.sh",
+    "test": "vitest run",
+    "test:domain": "vitest run src/domain src/application",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2.7.2",
+    "@tauri-apps/plugin-opener": "^2",
+    "qrcode": "^1.5.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.3",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^4.6.0",
+    "axe-core": "^4.13.0",
+    "jsdom": "^30.0.1",
+    "typescript": "~5.8.3",
+    "vite": "^7.0.4",
+    "vitest": "^4.1.10"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "code": 0,
+  "message": "OK",
+  "ttl": 1,
+  "data": {
+    "page": 1,
+    "pagesize": 20,
+    "numResults": 1,
+    "numPages": 1,
+    "result": [
+      {
+        "bvid": "BV1fixture01",
+        "aid": 10001,
+        "title": "Fixture <em class=\"keyword\">Song</em>",
+        "author": "Fixture Uploader",
+        "mid": 42,
+        "duration": "03:25",
+        "pic": "//i0.hdslb.com/fixture.jpg",
+        "description": "Fixture description",
+        "pubdate": 1786413600
+      }
+    ]
+  }
+}

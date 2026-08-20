@@ -1,0 +1,34 @@
+{
+  "code": 0,
+  "message": "0",
+  "data": {
+    "bvid": "BV-context",
+    "aid": 101,
+    "title": "当前歌曲",
+    "pic": "http://i0.hdslb.com/current.jpg",
+    "desc": "描述",
+    "pubdate": 1700000000,
+    "duration": 120,
+    "owner": { "mid": 9, "name": "音乐UP", "face": "https://i0.hdslb.com/avatar.jpg" },
+    "pages": [{ "cid": 201, "page": 1, "part": "当前歌曲", "duration": 120, "dimension": { "width": 1920, "height": 1080, "rotate": 0 } }],
+    "ugc_season": {
+      "id": 301,
+      "title": "歌手专辑",
+      "cover": "http://archive.biliimg.com/season.jpg",
+      "intro": "专辑简介",
+      "mid": 9,
+      "sections": [{
+        "id": 401,
+        "title": "正片",
+        "episodes": [{
+          "id": 501,
+          "aid": 102,
+          "bvid": "BV-episode",
+          "title": "另一首歌",
+          "arc": { "pic": "http://i0.hdslb.com/episode.jpg", "desc": "", "pubdate": 1700000001, "author": { "mid": 9, "name": "音乐UP", "face": "" } },
+          "pages": [{ "cid": 202, "page": 1, "part": "另一首歌", "duration": 130, "dimension": { "width": 1920, "height": 1080, "rotate": 0 } }]
+        }]
+      }]
+    }
+  }
+}
