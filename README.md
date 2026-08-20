@@ -32,8 +32,15 @@ Amadeus 是一个 local-first、跨平台的非官方 Bilibili 音乐客户端�
 实验性，必须经过 GitHub Actions 和真实设备验证。Bilibili 是非公开稳定契约，搜索、播放
 和登录能力可能因远端接口或风控变化而失效。
 
-本仓库暂不提供公开安装包。未经过 Developer ID 签名与 Apple 公证的 `.app`/DMG 可能被
-Gatekeeper 阻止，不能作为面向所有用户的正式发行物。
+## macOS 社区测试包
+
+[GitHub Releases](https://github.com/Amadeus1P048596/amadeus_bilibili_music/releases)
+提供明确标注的 unsigned community test DMG。它没有 Developer ID 签名，也没有经过 Apple
+公证，不是正式发行物；Gatekeeper 会阻止首次启动。
+
+如果你信任本仓库并确认下载文件的 SHA-256：先尝试打开一次，然后进入“系统设置 → 隐私与
+安全性”，在安全区域选择“仍要打开”。企业受管设备可能不允许覆盖该策略。不要从第三方镜像
+下载，也不要通过关闭系统安全机制来运行。
 
 ## 本地开发
 

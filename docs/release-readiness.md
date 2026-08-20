@@ -7,7 +7,8 @@
 - 源码在 GitHub 公开，采用 `AGPL-3.0-only`，公开署名为 `Amadeus1P048596`。
 - 当前 Logo 经项目所有者明确授权随源码发布；归档 worldline 主题、私人备份、运行截图和
   本地构建产物不进入公开仓库。
-- 当前只发布源码，不创建 GitHub Release，不公开 unsigned `.app`、DMG 或 Windows 安装包。
+- 除源码外，GitHub prerelease 可提供明确标注的 unsigned macOS community test DMG；不公开
+  Windows 安装包，也不把社区测试包描述为正式发行物。
 - macOS 11+ Universal 是主要开发目标；Windows 保持实验性，CI 成功也不能替代真机验证。
 - 项目不进入应用商店、不接自动更新；大模型推荐入口在 0.1 关闭。
 - Amadeus 是非官方客户端，不代表 Bilibili、《命运石之门》或其权利方。
@@ -28,6 +29,9 @@
 
 当前主机没有可用于正式分发的 Developer ID Application 身份和 Apple 公证凭据。unsigned
 应用可能被 Gatekeeper 阻止，用户需要手动“仍要打开”，企业受管设备还可能完全禁止。
+
+`v0.1.0-alpha.1` 社区测试包只证明 DMG 校验和有效、内部 App 为 macOS 11+ Universal，以及
+Gatekeeper 确实拒绝未签名 App；Release 同时提供 SHA-256 文件和手动打开说明。
 
 若未来公开 macOS 二进制，至少需要：
 

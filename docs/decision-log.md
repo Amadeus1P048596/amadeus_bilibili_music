@@ -117,6 +117,9 @@
 运行截图和 unsigned 安装包不进入仓库。公开源码不等于提供经过 Developer ID 签名、公证或
 Gatekeeper 验证的 macOS 二进制。
 
+2026-08-20，项目所有者进一步确认可创建明确标注的 unsigned community prerelease。该包
+必须附带 SHA-256、未签名/未公证警告与 Apple“仍要打开”说明，不得宣称所有用户可直接运行。
+
 ### 问题 #2：数据版本兼容
 
 **模块：** 文件同步
