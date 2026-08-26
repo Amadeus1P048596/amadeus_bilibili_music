@@ -35,6 +35,7 @@ import type {
   FavoriteItemsRequest,
   MusicRankingResult,
   PollQrLoginRequest,
+  PreparedAudioPlayback,
   QrLoginPollResult,
   QrLoginTicket,
   ResolveAudioRequest,
@@ -74,6 +75,9 @@ const command = {
   getVideoOwner: "bilibili_get_video_owner",
   getVideoContext: "bilibili_get_video_context",
   resolveAudio: "bilibili_resolve_audio",
+  prepareAudio: "bilibili_prepare_audio",
+  promotePreparedAudio: "bilibili_promote_prepared_audio",
+  clearPreparedAudio: "bilibili_clear_prepared_audio",
   setVideoLike: "bilibili_set_video_like",
   coinVideo: "bilibili_coin_video",
   setUploaderFollow: "bilibili_set_uploader_follow",
@@ -176,6 +180,21 @@ export const bilibiliBridge = {
       bvid: request.bvid,
       cid: request.cid,
     });
+  },
+
+  prepareAudio(request: ResolveAudioRequest): Promise<PreparedAudioPlayback> {
+    return invoke<PreparedAudioPlayback>(command.prepareAudio, {
+      bvid: request.bvid,
+      cid: request.cid,
+    });
+  },
+
+  promotePreparedAudio(sessionId: string): Promise<boolean> {
+    return invoke<boolean>(command.promotePreparedAudio, { sessionId });
+  },
+
+  clearPreparedAudio(): Promise<boolean> {
+    return invoke<boolean>(command.clearPreparedAudio);
   },
 
   async setVideoLike(request: SetVideoLikeRequest): Promise<VideoLikeResult> {

@@ -1,5 +1,6 @@
 import { type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   bilibiliBridge,
@@ -30,6 +31,13 @@ import {
 import { useQrLogin } from "./features/bilibili/useQrLogin";
 import { VideoPartSelectionDialog } from "./features/bilibili/VideoPartSelectionDialog";
 import { useVideoSearchClassification } from "./features/bilibili/useVideoSearchClassification";
+import {
+  appNotice,
+  type AppNotice,
+  type AppNoticeLevel,
+} from "./features/notifications/appNotice";
+import { useAutoDismissAppNotice } from "./features/notifications/useAutoDismissAppNotice";
+import { scrollCurrentPlaybackQueueItemIntoView } from "./features/player/scrollCurrentPlaybackQueueItemIntoView";
 import {
   useMusicLibrary,
   type BilibiliTrackSource,
@@ -94,6 +102,11 @@ import {
   type PlayerControlUpdatePort,
 } from "./infrastructure/player/systemControls";
 import { createBilibiliAudioStreamRecoveryController } from "./infrastructure/player/audioStreamRecovery";
+import { createNativePlaybackCoordinator } from "./infrastructure/player/createNativePlaybackCoordinator";
+import {
+  nativePlaybackBridge,
+  type NativePlaybackEvent,
+} from "./infrastructure/player/nativePlayback";
 import {
   createPlayerVolumePreference,
   type PlayerVolumePreferenceValue,
@@ -170,6 +183,7 @@ type IconName =
   | "down"
   | "forward"
   | "heart"
+  | "info"
   | "more"
   | "order"
   | "pause"
@@ -191,7 +205,9 @@ type IconName =
   | "up"
   | "user"
   | "volume"
-  | "volumeMuted";
+  | "volumeMuted"
+  | "warning"
+  | "error";
 
 type Track = {
   id: number | string;
@@ -290,6 +306,15 @@ type SearchVideoPartQueueEntry = VideoPartQueueEntry<VideoSearchItem, PlayableVi
 type SearchVideoPartPlaybackQueue = VideoPartPlaybackQueue<VideoSearchItem, PlayableVideoPage> & {
   readonly label: string;
 };
+
+type NativePreparedUiTransition = {
+  readonly trackKey: string;
+  streamSessionId: string | null;
+  readonly commit: () => void;
+};
+
+const nativeTrackKey = (track: Pick<Track, "bvid" | "cid">): string | null =>
+  track.bvid && track.cid ? `bilibili:${track.bvid}:${track.cid}` : null;
 type SearchViewType = "song" | "album" | "uploader";
 
 type AlbumTrackView = {
@@ -726,6 +751,7 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     down: <path d="m6 9 6 6 6-6" />,
     forward: <><path d="m9 6 7 6-7 6V6Z" /><path d="M18 6v12" /></>,
     heart: <path d="M20.8 8.4c0 5-8.8 10-8.8 10s-8.8-5-8.8-10A4.5 4.5 0 0 1 12 5.5a4.5 4.5 0 0 1 8.8 2.9Z" />,
+    info: <><circle cx="12" cy="12" r="8" /><path d="M12 11v5M12 8h.01" /></>,
     more: <><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none" /></>,
     order: <><path d="M4 7h13" /><path d="m14 4 3 3-3 3" /><path d="M4 17h13" /><path d="m14 14 3 3-3 3" /></>,
     pause: <><path d="M9 6v12M15 6v12" /></>,
@@ -748,8 +774,21 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     user: <><circle cx="12" cy="8" r="3.2" /><path d="M5.5 20c.5-4 2.7-6 6.5-6s6 2 6.5 6" /></>,
     volume: <><path d="M5 10v4h3l4 3V7l-4 3H5Z" /><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11" /></>,
     volumeMuted: <><path d="M5 10v4h3l4 3V7l-4 3H5Z" /><path d="m16 10 4 4m0-4-4 4" /></>,
+    warning: <><path d="M12 4 3.5 19h17L12 4Z" /><path d="M12 9v4M12 16h.01" /></>,
+    error: <><circle cx="12" cy="12" r="8" /><path d="M12 7v6M12 16h.01" /></>,
   };
   return <svg {...common}>{paths[name]}</svg>;
+}
+
+const appNoticeIconByLevel: Readonly<Record<AppNoticeLevel, IconName>> = {
+  success: "check",
+  info: "info",
+  warning: "warning",
+  error: "error",
+};
+
+function AppNoticeIcon({ level }: { readonly level: AppNoticeLevel }) {
+  return <span className="app-notice-icon" aria-hidden="true"><Icon name={appNoticeIconByLevel[level]} size={16} /></span>;
 }
 
 function SidebarNavContent({ icon, label, count }: { icon: IconName; label: string; count?: number }) {
@@ -908,6 +947,8 @@ function App() {
   const [libraryPlaybackQueue, setLibraryPlaybackQueue] = useState<LibraryPlaybackQueue | null>(null);
   const [localPlaylistQueue, setLocalPlaylistQueue] = useState<LocalPlaylistPlayerQueue | null>(null);
   const [playbackTime, setPlaybackTime] = useState({ currentSeconds: 0, durationSeconds: 0 });
+  const playbackTimeRef = useRef(playbackTime);
+  playbackTimeRef.current = playbackTime;
   const [videoPartAutoSkipWaiting, setVideoPartAutoSkipWaiting] = useState(false);
   const [playlistEdit, setPlaylistEdit] = useState<PlaylistEditState | null>(null);
   const [playlistContextMenu, setPlaylistContextMenu] = useState<PlaylistContextMenuState | null>(null);
@@ -915,12 +956,15 @@ function App() {
   const [playlistBatchTarget, setPlaylistBatchTarget] = useState<PlaylistBatchTargetState | null>(null);
   const [pendingNewPlaylistTrack, setPendingNewPlaylistTrack] = useState<Track | null>(null);
   const [playbackPhase, setPlaybackPhase] = useState<"idle" | "resolving" | "ready" | "error">("idle");
+  const [nativePlaybackBackend, setNativePlaybackBackend] = useState<string | null>(null);
   const [playbackSource, setPlaybackSource] = useState<PlaybackSource>("standard");
   const [playbackError, setPlaybackError] = useState<ActionableError | null>(null);
   const [radioContinuationPhase, setRadioContinuationPhase] =
     useState<RadioContinuationPhase>("idle");
-  const [libraryNotice, setLibraryNotice] = useState<ActionableError | null>(null);
-  const [recommendationNotice, setRecommendationNotice] = useState<ActionableError | null>(null);
+  const [libraryNotice, setLibraryNotice] = useState<AppNotice | null>(null);
+  const [recommendationNotice, setRecommendationNotice] = useState<AppNotice | null>(null);
+  useAutoDismissAppNotice(libraryNotice, () => setLibraryNotice(null));
+  useAutoDismissAppNotice(recommendationNotice, () => setRecommendationNotice(null));
   const [undoableRecommendationTrackIds, setUndoableRecommendationTrackIds] = useState<ReadonlySet<string>>(new Set());
   const [recommendationUndoToast, setRecommendationUndoToast] = useState<Track | null>(null);
   const [syncRecoveryStatus, setSyncRecoveryStatus] = useState<SyncDirectoryRecoveryStatus | null>(null);
@@ -949,6 +993,19 @@ function App() {
   const playModeToastSequenceRef = useRef(0);
   const recommendationUndoTimerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const nativePlaybackCoordinatorRef = useRef<ReturnType<typeof createNativePlaybackCoordinator> | null>(null);
+  if (!nativePlaybackCoordinatorRef.current) {
+    nativePlaybackCoordinatorRef.current = createNativePlaybackCoordinator();
+  }
+  const nativePlaybackAvailableRef = useRef(false);
+  const nativePlaybackActiveRef = useRef(false);
+  const nativePreparedUiTransitionRef = useRef<NativePreparedUiTransition | null>(null);
+  const nativePlaybackEventHandlerRef = useRef<(event: NativePlaybackEvent) => void>(() => undefined);
+  const nativePlaybackEndedHandlerRef = useRef<(endedTrackKey: string) => void>(() => undefined);
+  const nativeCommittedQualityTrackKeyRef = useRef<string | null>(null);
+  const nativePendingQualityToastRef = useRef<AudioQualityKind | null>(null);
+  const nativePreparationGenerationRef = useRef(0);
+  const nativeRecoveryAttemptTrackKeyRef = useRef<string | null>(null);
   const playerVolumePreferenceRef = useRef<ReturnType<typeof createPlayerVolumePreference> | null>(null);
   if (!playerVolumePreferenceRef.current) {
     playerVolumePreferenceRef.current = createPlayerVolumePreference();
@@ -1207,12 +1264,44 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void nativePlaybackBridge.capabilities()
+      .then((capabilities) => {
+        if (!disposed) {
+          nativePlaybackAvailableRef.current = capabilities.available;
+          setNativePlaybackBackend(capabilities.available ? capabilities.backend : null);
+          if (capabilities.available) {
+            void nativePlaybackBridge.setVolume(playerVolumePreferenceRef.current!.read().volume)
+              .catch(() => undefined);
+          }
+        }
+      })
+      .catch(() => {
+        if (!disposed) nativePlaybackAvailableRef.current = false;
+      });
+    void listen<NativePlaybackEvent>("amadeus://native-playback/event", ({ payload }) => {
+      if (!disposed) nativePlaybackEventHandlerRef.current(payload);
+    }).then((stopListening) => {
+      if (disposed) stopListening();
+      else unlisten = stopListening;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      if (nativePlaybackActiveRef.current) {
+        void nativePlaybackBridge.stop().catch(() => undefined);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!recommendationBehavior.failure) return;
-    setRecommendationNotice({
+    setRecommendationNotice(appNotice("warning", {
       title: "推荐行为没有保存",
       detail: "本机推荐日志没有接受这次记录；歌曲播放和歌单操作不受影响。",
       action: "可继续使用；重新打开 Amadeus 后会再次读取本机日志。",
-    });
+    }));
   }, [recommendationBehavior.failure]);
 
   useEffect(() => {
@@ -1259,7 +1348,9 @@ function App() {
 
   useEffect(() => {
     if (!showQueuePanel) return;
-    queuePanelRef.current?.focus();
+    const queuePanel = queuePanelRef.current;
+    queuePanel?.focus({ preventScroll: true });
+    if (queuePanel) scrollCurrentPlaybackQueueItemIntoView(queuePanel);
     const closeQueuePanel = (event: KeyboardEvent) => {
       if (event.key === "Escape") setShowQueuePanel(false);
     };
@@ -1399,6 +1490,9 @@ function App() {
   useEffect(() => {
     const audio = audioRef.current;
     if (audio) audio.volume = playerVolume.volume;
+    if (nativePlaybackAvailableRef.current) {
+      void nativePlaybackBridge.setVolume(playerVolume.volume).catch(() => undefined);
+    }
     playerVolumePreferenceRef.current?.write(playerVolume);
   }, [playerVolume]);
 
@@ -1646,8 +1740,12 @@ function App() {
   settlePlaybackDurationRef.current = () => {
     const audio = audioRef.current;
     const session = playbackBehaviorSessionRef.current;
-    if (!audio || !session || session.endedHandled) return;
-    const playedDurationMillis = Math.round(audio.currentTime * 1_000);
+    if (!session || session.endedHandled) return;
+    const currentSeconds = nativePlaybackActiveRef.current
+      ? playbackTimeRef.current.currentSeconds
+      : audio?.currentTime;
+    if (typeof currentSeconds !== "number") return;
+    const playedDurationMillis = Math.round(currentSeconds * 1_000);
     if (
       !Number.isSafeInteger(playedDurationMillis) ||
       playedDurationMillis < 0 ||
@@ -1901,11 +1999,11 @@ function App() {
       const added = await musicLibrary.addSourceToPlaylist(track.librarySource, playlistId);
       const playlist = musicLibrary.state.aggregate.library.playlists.find(({ id }) => id === playlistId);
       setSongContextMenu(null);
-      setLibraryNotice({
+      setLibraryNotice(appNotice("success", {
         title: added ? "已加入歌单" : "歌曲已在歌单中",
         detail: playlist?.name ?? "目标歌单",
         action: added ? "歌曲已追加到歌单末尾。" : "没有创建重复条目。",
-      });
+      }));
     } catch (error) {
       showPlaylistMutationError("没有加入歌单", error);
     }
@@ -1923,11 +2021,11 @@ function App() {
       setSelectedSearchAlbum(album);
       navigateTo("album");
     } catch {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "没有读取到所在专辑",
         detail: "B 站没有返回当前客户端支持的专辑或分 P 结构。",
         action: "仍可从源页面查看视频。",
-      });
+      }));
     }
   };
 
@@ -1959,11 +2057,11 @@ function App() {
       await toggleLikeSource(track.librarySource);
       setLibraryNotice(null);
     } catch (error) {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("error", {
         title: "没有更新我喜欢的音乐",
         detail: error instanceof Error ? error.message : "本地音乐库发生未知错误。",
         action: musicLibrary.state.phase === "unconfigured" ? "请先选择同步目录。" : "检查同步目录后重试。",
-      });
+      }));
     }
   };
 
@@ -1975,11 +2073,11 @@ function App() {
       const partQuery = pageNumber && pageNumber > 1 ? `?p=${pageNumber}` : "";
       await openUrl(`https://www.bilibili.com/video/${encodeURIComponent(track.bvid)}${partQuery}`);
     } catch {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "无法打开 B 站视频",
         detail: "系统没有接受这次浏览器打开请求。",
         action: `可在浏览器中手动搜索 ${track.bvid}。`,
-      });
+      }));
     }
   };
 
@@ -1987,23 +2085,23 @@ function App() {
     try {
       await openUrl(`https://space.bilibili.com/${uploader.mid}`);
     } catch {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "无法打开 UP 主主页",
         detail: "系统没有接受这次浏览器打开请求。",
         action: `可在浏览器中手动打开 space.bilibili.com/${uploader.mid}。`,
-      });
+      }));
     }
   };
 
   const showPlaylistMutationError = (title: string, error: unknown) => {
-    setLibraryNotice({
+    setLibraryNotice(appNotice("error", {
       title,
       detail: error instanceof Error ? error.message : "本地音乐库发生未知错误。",
       action:
         musicLibrary.state.phase === "unconfigured"
           ? "请先选择同步目录。"
           : "检查同步目录后重试。",
-    });
+    }));
   };
 
   const submitPlaylistEditor = async (event: FormEvent) => {
@@ -2012,11 +2110,11 @@ function App() {
 
     const name = normalizedPlaylistName(playlistEditor.name);
     if (!name) {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "歌单名称不能为空",
         detail: "请输入至少一个非空白字符。",
         action: "修改名称后再次保存。",
-      });
+      }));
       return;
     }
 
@@ -2129,11 +2227,11 @@ function App() {
       setPendingSearchVideoAction(null);
       setLibraryNotice(null);
     } catch (error) {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("error", {
         title: "没有加入本地歌单",
         detail: error instanceof Error ? error.message : "本地音乐库发生未知错误。",
         action: musicLibrary.state.phase === "unconfigured" ? "请先选择同步目录。" : "检查同步目录后重试。",
-      });
+      }));
     }
   };
 
@@ -2201,11 +2299,11 @@ function App() {
       }
       const target = musicLibrary.state.aggregate.library.playlists.find(({ id }) => id === targetPlaylistId);
       setPlaylistBatchTarget(null);
-      setLibraryNotice({
+      setLibraryNotice(appNotice("success", {
         title: action.mode === "move" ? "已移动到歌单" : "已复制到歌单",
         detail: `${target?.name ?? "目标歌单"} · 新增 ${result.addedCount} 首${result.duplicateCount ? ` · ${result.duplicateCount} 首已存在` : ""}`,
         action: action.mode === "move" ? "目标已有的重复歌曲也已从原歌单移除。" : "重复歌曲没有再次添加。",
-      });
+      }));
     } catch (error) {
       showPlaylistMutationError(action.mode === "move" ? "没有移动歌曲" : "没有复制歌曲", error);
     }
@@ -2216,20 +2314,20 @@ function App() {
     if (result.refreshed) {
       setLocalPlaylistQueue(null);
       if (playbackSource === "local_playlist") setPlaybackSource("standard");
-      setLibraryNotice({
+      setLibraryNotice(appNotice("success", {
         title: "同步目录已刷新",
         detail: "已重新读取快照与所有设备日志，并按当前协议重放。",
         action: "当前播放不会自动切换；可从刷新后的歌单重新选择歌曲。",
-      });
+      }));
       return;
     }
-    setLibraryNotice({
+    setLibraryNotice(appNotice("error", {
       title: "同步目录没有刷新",
       detail: result.safeError,
       action: result.reason === "not_configured"
         ? "请先选择同步目录。"
         : "保留了刷新前的本地音乐库，可稍后重试。",
-    });
+    }));
   };
 
   const inspectSyncRecovery = async () => {
@@ -2248,7 +2346,7 @@ function App() {
     try {
       const status = await musicLibrary.restoreSyncDirectorySnapshot(selected);
       setSyncRecoveryStatus(status);
-      setLibraryNotice({
+      setLibraryNotice(appNotice(status.accessMode === "read_write" ? "success" : "warning", {
         title: status.accessMode === "read_write" ? "同步目录已恢复" : "已切换快照，但目录仍为只读",
         detail: status.accessMode === "read_write"
           ? `已选择 revision ${selected.revision}，并重新读取音乐库。`
@@ -2256,7 +2354,7 @@ function App() {
         action: status.accessMode === "read_write"
           ? "请检查歌单内容后继续使用。"
           : "当前不会删除或隔离损坏日志；请保留目录并稍后处理。",
-      });
+      }));
     } catch (error) {
       showPlaylistMutationError("没有恢复同步目录", error);
     }
@@ -2268,11 +2366,11 @@ function App() {
     }
     const suggestion = suggestReplacementSearchQueries(track.libraryTrack)[0];
     if (!suggestion) {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "没有可用的匹配关键词",
         detail: "这首歌的本地 B 站快照没有可用于搜索的标题信息。",
         action: "可在搜索页手动输入关键词；当前歌单不会发生变化。",
-      });
+      }));
       return;
     }
     setPendingTrackReplacement({
@@ -2307,7 +2405,7 @@ function App() {
       } : current);
       setLibraryNotice(null);
     } catch (error) {
-      setLibraryNotice(
+      setLibraryNotice(appNotice("error",
         isBilibiliError(error)
           ? presentBilibiliError(error)
           : {
@@ -2315,7 +2413,7 @@ function App() {
               detail: error instanceof Error ? error.message : "候选视频分 P 解析失败。",
               action: "请选择其他搜索结果；当前歌单尚未发生变化。",
             },
-      );
+      ));
     } finally {
       setResolvingReplacementBvid(null);
     }
@@ -2354,11 +2452,11 @@ function App() {
         },
       });
       if (!result.changed) {
-        setLibraryNotice({
+        setLibraryNotice(appNotice("info", {
           title: "这个音源已在当前歌单",
           detail: "没有删除旧条目，也没有新增重复条目。",
           action: "请选择其他视频或分 P，或取消本次换源。",
-        });
+        }));
         return;
       }
       if (localPlaylistQueue?.playlistId === pending.playlistId) {
@@ -2369,20 +2467,20 @@ function App() {
         ({ id }) => id === pending.playlistId,
       );
       setPendingTrackReplacement(null);
-      setLibraryNotice({
+      setLibraryNotice(appNotice("success", {
         title: "已替换当前歌单中的音源",
         detail: "旧条目已删除，新音源已追加到当前歌单末尾。",
         action: "当前歌单以外的条目、播放历史和推荐反馈均未继承或修改。",
-      });
+      }));
       navigateTo(
         playlist?.kind === "liked" ? "liked" : `playlist:${pending.playlistId}`,
       );
     } catch (error) {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("error", {
         title: "没有替换播放源",
         detail: error instanceof Error ? error.message : "本地音乐库发生未知错误。",
         action: "当前歌单未确认写入成功；检查同步目录后重试。",
-      });
+      }));
     }
   };
 
@@ -2471,11 +2569,11 @@ function App() {
       setSelectedSearchAlbum(view);
       navigateTo("album");
     } catch {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "暂时无法打开这个专辑",
         detail: `没有从“${album.title}”读取到可用歌曲。`,
         action: "当前页面保持不变，稍后可以重试。",
-      });
+      }));
     }
   };
 
@@ -2498,9 +2596,228 @@ function App() {
 
   const preferredAudioStream = (playback: AudioPlaybackInfo) => {
     const selected = selectPreferredAudioStream(playback, audioQualityPreference);
+    return selected.stream;
+  };
+
+  const startTrackPlayback = async (
+    track: Track,
+    options: { readonly startSeconds?: number; readonly recovery?: boolean } = {},
+  ): Promise<void> => {
+    if (!track.bvid || !track.cid) throw new Error("歌曲缺少可播放的 B 站来源。");
+    const cid = Number(track.cid);
+    if (!Number.isSafeInteger(cid) || cid <= 0) throw new Error("歌曲 CID 不是可播放的整数。");
+    const trackKey = nativeTrackKey(track);
+    if (!trackKey) throw new Error("歌曲缺少原生播放器标识。");
+    if (!options.recovery) nativeRecoveryAttemptTrackKeyRef.current = null;
+
+    if (nativePlaybackAvailableRef.current) {
+      audioRef.current?.pause();
+      if (nativePlaybackActiveRef.current) {
+        await nativePlaybackBridge.pause().catch(() => undefined);
+      }
+      nativePlaybackActiveRef.current = true;
+      try {
+        const result = await nativePlaybackCoordinatorRef.current!.loadCurrent({
+          trackKey,
+          bvid: track.bvid,
+          cid,
+          qualityPreference: audioQualityValueRef.current,
+          autoplay: true,
+          startSeconds: options.startSeconds,
+        });
+        if (result.kind === "stale") throw new Error("播放请求已被更新的歌曲替代。");
+        if (result.kind === "failed") throw result.error;
+        nativePreparedUiTransitionRef.current = null;
+        return;
+      } catch (error) {
+        nativePlaybackActiveRef.current = false;
+        throw error;
+      }
+    }
+
+    nativePlaybackActiveRef.current = false;
+    const playback = await bilibiliBridge.resolveAudio({ bvid: track.bvid, cid });
+    const selected = selectPreferredAudioStream(playback, audioQualityValueRef.current);
+    const audio = audioRef.current;
+    if (!selected.stream.baseUrl || !audio) throw new Error("没有可播放的音频流。");
+    audio.src = selected.stream.baseUrl;
+    audio.load();
+    if (options.startSeconds && options.startSeconds > 0) {
+      await new Promise<void>((resolve, reject) => {
+        const loaded = () => { cleanup(); resolve(); };
+        const failed = () => { cleanup(); reject(new Error("音频元数据读取失败。")); };
+        const cleanup = () => {
+          audio.removeEventListener("loadedmetadata", loaded);
+          audio.removeEventListener("error", failed);
+        };
+        audio.addEventListener("loadedmetadata", loaded, { once: true });
+        audio.addEventListener("error", failed, { once: true });
+      });
+      audio.currentTime = options.startSeconds;
+    }
+    await audio.play();
     setActualAudioQuality(selected.actualQuality);
     if (selected.fellBack) showPlayerToast(`当前歌曲使用 ${audioQualityLabel(selected.actualQuality)}`);
-    return selected.stream;
+  };
+
+  const waitForNativePreparedReady = (
+    trackKey: string,
+    streamSessionId: string,
+    timeoutMillis = 30_000,
+  ): Promise<boolean> => new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMillis;
+    const inspect = () => {
+      const prepared = nativePlaybackCoordinatorRef.current!.snapshot().prepared;
+      if (
+        prepared?.trackKey === trackKey &&
+        prepared.streamSessionId === streamSessionId &&
+        prepared.readiness === "ready"
+      ) {
+        resolve(true);
+        return;
+      }
+      if (Date.now() >= deadline || prepared?.streamSessionId !== streamSessionId) {
+        resolve(false);
+        return;
+      }
+      window.setTimeout(inspect, 50);
+    };
+    inspect();
+  });
+
+  nativePlaybackEventHandlerRef.current = (event) => {
+    const coordinator = nativePlaybackCoordinatorRef.current!;
+    if (event.slot === "prepared" && event.kind === "ready" && event.trackKey) {
+      coordinator.markPreparedReady({
+        trackKey: event.trackKey,
+        streamSessionId: event.streamSessionId ?? undefined,
+      });
+      return;
+    }
+    if (event.slot === "prepared" && event.kind === "error") {
+      const transition = nativePreparedUiTransitionRef.current;
+      if (
+        !event.streamSessionId ||
+        transition?.streamSessionId === event.streamSessionId ||
+        nativePlaybackCoordinatorRef.current!.snapshot().prepared?.streamSessionId === event.streamSessionId
+      ) {
+        nativePreparedUiTransitionRef.current = null;
+        void nativePlaybackCoordinatorRef.current!.cancelPrepared();
+      }
+      return;
+    }
+    if (!nativePlaybackActiveRef.current) return;
+
+    if (event.kind === "time" && event.slot === "current") {
+      const currentSeconds = Math.max(0, event.snapshot.currentSeconds);
+      const durationSeconds = Math.max(0, event.snapshot.durationSeconds ?? 0);
+      updateListeningPlaybackRef.current(currentSeconds);
+      const nextTime = { currentSeconds, durationSeconds };
+      playbackTimeRef.current = nextTime;
+      setPlaybackTime(nextTime);
+      return;
+    }
+    if (event.kind === "ready" && event.slot === "current") {
+      playbackPhaseRef.current = "ready";
+      setPlaybackPhase("ready");
+      return;
+    }
+    if (event.kind === "playing" && event.slot === "current") {
+      const current = coordinator.snapshot().current;
+      const track = currentTrackRef.current;
+      if (current && event.trackKey === current.trackKey && nativeTrackKey(track) === current.trackKey) {
+        if (nativeCommittedQualityTrackKeyRef.current !== current.trackKey) {
+          nativeCommittedQualityTrackKeyRef.current = current.trackKey;
+          setActualAudioQuality(current.actualQuality);
+          if (current.fellBack) {
+            showPlayerToast(`当前歌曲使用 ${audioQualityLabel(current.actualQuality)}`);
+          } else if (nativePendingQualityToastRef.current === current.actualQuality) {
+            showPlayerToast(`已切换到 ${audioQualityLabel(current.actualQuality)}`);
+          }
+          nativePendingQualityToastRef.current = null;
+        }
+        beginListeningPlaybackRef.current(track, event.snapshot.currentSeconds);
+        const trackId = recommendationTrackId(track);
+        const session = playbackBehaviorSessionRef.current;
+        if (trackId && (!session || session.trackId !== trackId || session.endedHandled)) {
+          beginPlaybackBehaviorSession(trackId);
+        }
+      }
+      playbackPhaseRef.current = "ready";
+      setPlaybackPhase("ready");
+      setPlaybackError(null);
+      setIsPlaying(true);
+      return;
+    }
+    if (event.kind === "paused" && event.slot === "current") {
+      settleListeningPlaybackRef.current(false);
+      setIsPlaying(false);
+      return;
+    }
+    if (event.kind === "waiting" && event.slot === "current") {
+      setIsPlaying(false);
+      return;
+    }
+    if (event.kind === "ended" && event.trackKey) {
+      settleListeningPlaybackRef.current(true);
+      const session = playbackBehaviorSessionRef.current;
+      if (session && session.trackId === recommendationTrackId(currentTrackRef.current) && !session.endedHandled) {
+        session.endedHandled = true;
+        recordRecommendationBehavior(() => recommendationBehavior.recordComplete(session.trackId));
+      }
+      if (!event.streamSessionId) {
+        nativePlaybackEndedHandlerRef.current(event.trackKey);
+      }
+      return;
+    }
+    if (event.kind === "current_item_change" && event.trackKey && event.streamSessionId) {
+      const committed = coordinator.commitNaturallyAdvancedPrepared({
+        trackKey: event.trackKey,
+        streamSessionId: event.streamSessionId,
+      });
+      const transition = nativePreparedUiTransitionRef.current;
+      if (
+        committed &&
+        transition?.trackKey === event.trackKey &&
+        transition.streamSessionId === event.streamSessionId
+      ) {
+        nativePreparedUiTransitionRef.current = null;
+        nativeCommittedQualityTrackKeyRef.current = null;
+        transition.commit();
+      }
+      return;
+    }
+    if (event.kind === "error" && event.slot === "current") {
+      setIsPlaying(false);
+      const track = currentTrackRef.current;
+      const trackKey = nativeTrackKey(track);
+      if (trackKey && nativeRecoveryAttemptTrackKeyRef.current !== trackKey) {
+        nativeRecoveryAttemptTrackKeyRef.current = trackKey;
+        playbackPhaseRef.current = "resolving";
+        setPlaybackPhase("resolving");
+        setPlaybackError(null);
+        void startTrackPlayback(track, {
+          startSeconds: playbackTimeRef.current.currentSeconds,
+          recovery: true,
+        }).catch(() => {
+          playbackPhaseRef.current = "error";
+          setPlaybackPhase("error");
+          setPlaybackError({
+            title: "B 站音频链接已失效",
+            detail: "临时音频地址已自动刷新过一次，仍然无法继续播放。",
+            action: "请手动重新播放当前歌曲。",
+          });
+        });
+      } else {
+        playbackPhaseRef.current = "error";
+        setPlaybackPhase("error");
+        setPlaybackError({
+          title: "原生播放器无法继续播放",
+          detail: event.message ?? "系统播放器没有接受当前音频流。",
+          action: "请手动重试当前歌曲；下一首预加载已停止。",
+        });
+      }
+    }
   };
 
   const playBilibiliVideoPage = async (
@@ -2538,31 +2855,6 @@ function App() {
         );
       }
 
-      const playback = await bilibiliBridge.resolveAudio({
-        bvid: video.bvid,
-        cid: page.cid,
-      });
-      const stream = preferredAudioStream(playback);
-      if (!stream) {
-        setPlaybackPhase("error");
-        setPlaybackError({
-          title: "视频没有返回音频流",
-          detail: "B 站返回了播放信息，但其中没有可用的音频地址。",
-          action: "返回搜索结果并选择其他视频。",
-        });
-        return false;
-      }
-
-      const audio = audioRef.current;
-      if (!audio) {
-        setPlaybackPhase("error");
-        setPlaybackError({
-          title: "播放器尚未准备好",
-          detail: "当前窗口没有找到唯一的音频播放器实例。",
-          action: "关闭并重新打开播放器后重试。",
-        });
-        return false;
-      }
       const nextTrack: Track = {
         ...videoToTrack(video, Math.max(page.page - 1, queueIndex, 0)),
         id: `bilibili:${librarySource.bvid}:${librarySource.cid}`,
@@ -2593,12 +2885,13 @@ function App() {
       setCurrentTrack(nextTrack);
       setPlaybackSource(options.videoPartQueue ? "video_parts" : nextQueueState ? "search" : "standard");
       setLocalPlaylistQueue(null);
-      beginAudioRecoveryGeneration(librarySource);
-      audio.src = stream.baseUrl;
-      audio.load();
-      await audio.play();
-      beginPlaybackBehaviorSession(behaviorTrackId);
-      setPlaybackPhase("ready");
+      if (!nativePlaybackAvailableRef.current) beginAudioRecoveryGeneration(librarySource);
+      await startTrackPlayback(nextTrack);
+      if (!nativePlaybackActiveRef.current) {
+        beginPlaybackBehaviorSession(behaviorTrackId);
+        playbackPhaseRef.current = "ready";
+        setPlaybackPhase("ready");
+      }
       return true;
     } catch (error) {
       setIsPlaying(false);
@@ -2712,11 +3005,11 @@ function App() {
     setRealQueueState(null);
     setLibraryPlaybackQueue(null);
     setLocalPlaylistQueue(null);
-    setLibraryNotice({
+    setLibraryNotice(appNotice("success", {
       title: "专辑已加入播放列表",
       detail: `已将“${album.title}”的 ${album.tracks.length} 首歌曲追加到当前队列。`,
       action: "当前歌曲继续播放；可从右下角队列查看新增内容。",
-    });
+    }));
   };
 
   const addAlbumToLocalPlaylist = async (
@@ -2737,11 +3030,11 @@ function App() {
     }));
     const result = await musicLibrary.addPlannedTracksToPlaylist(tracks, playlistId);
     setPendingAlbumPlaylistBvid(null);
-    setLibraryNotice({
+    setLibraryNotice(appNotice("success", {
       title: "专辑已添加至歌单",
       detail: `新增 ${result.addedCount} 首，跳过 ${result.duplicateCount} 首重复歌曲。`,
       action: "本次添加是静态快照；专辑以后新增分 P 不会自动修改歌单。",
-    });
+    }));
   };
 
   const playAlbumPart = async (
@@ -2767,21 +3060,21 @@ function App() {
     await musicLibrary.saveAlbum(
       savedAlbumFromView(album, existing?.savedAt ?? now, now),
     );
-    setLibraryNotice({
+    setLibraryNotice(appNotice("success", {
       title: existing ? "收藏专辑已更新" : "已收藏专辑",
       detail: `“${album.title}”的 ${album.tracks.length} 首歌曲已保存。`,
       action: "以后新增视频或分 P 会在打开应用、返回前台或打开专辑时检查。",
-    });
+    }));
   };
 
   const removeSavedAlbum = async (album: SavedAlbum) => {
     await musicLibrary.removeSavedAlbum(album.id);
     if (selectedSavedAlbumBvid === album.id) setSelectedSavedAlbumBvid(null);
-    setLibraryNotice({
+    setLibraryNotice(appNotice("success", {
       title: "已取消收藏专辑",
       detail: `“${album.title}”已从收藏专辑移除。`,
       action: "已经加入歌单、喜欢或最近播放的歌曲不会删除。",
-    });
+    }));
   };
 
   const refreshSavedAlbum = async (album: SavedAlbum): Promise<SavedAlbum | null> => {
@@ -2811,19 +3104,19 @@ function App() {
         : refreshSavedVideoAlbumParts(album, (await bilibiliBridge.getVideoPages({ bvid: album.source.bvid })).pages, checkedAt);
       await musicLibrary.saveAlbum(resolved.album);
       if (resolved.addedPartCount > 0) {
-        setLibraryNotice({
+        setLibraryNotice(appNotice("success", {
           title: `专辑新增 ${resolved.addedPartCount} 首`,
           detail: `“${album.title}”已同步最新歌曲。`,
           action: "已有本地歌单保持原样；可再次使用“全部添加至歌单”。",
-        });
+        }));
       }
       return resolved.album;
     } catch {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "收藏专辑暂时没有更新",
         detail: `未能读取“${album.title}”的最新分 P。`,
         action: "当前快照保持不变，联网后可手动重试。",
-      });
+      }));
       return null;
     } finally {
       setRefreshingSavedAlbumBvid(null);
@@ -2905,7 +3198,7 @@ function App() {
       });
       setLibraryNotice(null);
     } catch (error) {
-      setLibraryNotice(
+      setLibraryNotice(appNotice("error",
         isBilibiliError(error)
           ? presentBilibiliError(error)
           : {
@@ -2913,7 +3206,7 @@ function App() {
               detail: error instanceof Error ? error.message : "B 站分 P 解析失败。",
               action: "当前没有播放或写入任何本地歌单，请稍后重试。",
             },
-      );
+      ));
     } finally {
       setResolvingSearchVideoBvid(null);
     }
@@ -3004,11 +3297,11 @@ function App() {
           new Date().toISOString(),
         );
       } catch {
-        setLibraryNotice({
+        setLibraryNotice(appNotice("warning", {
           title: "播放源状态没有保存",
           detail: "本次探测结果未能写入同步目录。",
           action: "歌曲播放判断仍以本次探测结果为准；检查同步目录后重试。",
-        });
+        }));
       }
     }
     return observation;
@@ -3018,7 +3311,9 @@ function App() {
     if (!track.libraryTrack) return;
     try {
       const observation = await probeAndRecordTrackAvailability(track.libraryTrack);
-      setLibraryNotice(observation.kind === "confirmed_unavailable" ? {
+      setLibraryNotice(appNotice(
+        observation.kind === "confirmed_available" ? "success" : "warning",
+        observation.kind === "confirmed_unavailable" ? {
         title: "播放源仍不可用",
         detail: `B站视频 ${observation.reason.bvid} 中仍找不到分P CID ${observation.reason.cid}。`,
         action: "歌曲仍保留在歌单中，可使用“匹配新音源”。",
@@ -3030,13 +3325,13 @@ function App() {
         title: "暂时无法确认播放源",
         detail: "本次检查遇到网络或远端请求问题，状态保持 unknown。",
         action: "联网后再次检查；不会把网络错误记成视频失效。",
-      });
+      }));
     } catch (error) {
-      setLibraryNotice(isBilibiliError(error) ? presentBilibiliError(error) : {
+      setLibraryNotice(appNotice("error", isBilibiliError(error) ? presentBilibiliError(error) : {
         title: "播放源检查失败",
         detail: error instanceof Error ? error.message : "无法完成播放源检查。",
         action: "联网后再次检查。",
-      });
+      }));
     }
   };
 
@@ -3074,13 +3369,6 @@ function App() {
       if (!Number.isSafeInteger(cid) || cid < 0) {
         throw new Error("本地曲目的 CID 不是可播放的整数。");
       }
-      const playback = await bilibiliBridge.resolveAudio({
-        bvid: track.bvid,
-        cid,
-      });
-      const stream = preferredAudioStream(playback);
-      const audio = audioRef.current;
-      if (!stream || !audio) throw new Error("没有可播放的音频流。");
       currentTrackRef.current = track;
       setCurrentTrack(track);
       setPlaybackSource(source);
@@ -3090,13 +3378,16 @@ function App() {
         setRealQueue([]);
         setRealQueueState(null);
       }
-      beginAudioRecoveryGeneration({ bvid: track.bvid, cid: track.cid });
-      audio.src = stream.baseUrl;
-      audio.load();
-      await audio.play();
-      const trackId = recommendationTrackId(track);
-      if (trackId) beginPlaybackBehaviorSession(trackId);
-      setPlaybackPhase("ready");
+      if (!nativePlaybackAvailableRef.current) {
+        beginAudioRecoveryGeneration({ bvid: track.bvid, cid: track.cid });
+      }
+      await startTrackPlayback(track);
+      if (!nativePlaybackActiveRef.current) {
+        const trackId = recommendationTrackId(track);
+        if (trackId) beginPlaybackBehaviorSession(trackId);
+        playbackPhaseRef.current = "ready";
+        setPlaybackPhase("ready");
+      }
       return true;
     } catch (error) {
       setPlaybackPhase("error");
@@ -3249,6 +3540,7 @@ function App() {
   };
 
   const prefetchNextRadio = async () => {
+    if (nativePlaybackAvailableRef.current) return;
     const controller = radioPreparationControllerRef.current;
     if (!controller) return;
     setRadioContinuationPhase("prefetching");
@@ -3270,11 +3562,13 @@ function App() {
     error?: unknown,
   ) => {
     settleCurrentPlayback();
-    audioRef.current?.pause();
+    if (nativePlaybackActiveRef.current) void nativePlaybackBridge.pause().catch(() => undefined);
+    else audioRef.current?.pause();
     setIsPlaying(false);
     setRadioContinuationPhase(retryable ? "retry_required" : "failed");
     const presented = isBilibiliError(error) ? presentBilibiliError(error) : null;
-    setRecommendationNotice(
+    setRecommendationNotice(appNotice(
+      retryable ? "warning" : "error",
       retryable
         ? {
             title: "猜你喜欢已暂停",
@@ -3286,7 +3580,7 @@ function App() {
             detail: presented?.detail ?? "推荐候选或音频准备结果不符合当前客户端合同。",
             action: presented?.action ?? "停止重试；更新 Amadeus 或刷新推荐池后再试。",
           },
-    );
+    ));
   };
 
   const advanceRadio = async (options: {
@@ -3298,6 +3592,21 @@ function App() {
     if (!controller) return;
     radioAdvanceInFlightRef.current = true;
     try {
+      if (nativePlaybackAvailableRef.current) {
+        if (options.userInitiated && playbackSource === "radio") {
+          const trackId = recommendationTrackId(currentTrack);
+          if (trackId) recordRecommendationBehavior(() => recommendationBehavior.recordSkip(trackId));
+        }
+        const candidate = recommendations.nextRadio().track;
+        if (!candidate) {
+          pauseRadioContinuation(false);
+          return;
+        }
+        setRecommendationNotice(null);
+        setRadioContinuationPhase("idle");
+        await playLibraryTrack(libraryTrackToTrack(candidate, 0), "radio");
+        return;
+      }
       setRadioContinuationPhase("prefetching");
       if (options.userInitiated && playbackSource === "radio") {
         const trackId = recommendationTrackId(currentTrack);
@@ -3411,11 +3720,18 @@ function App() {
         );
       }
     }
-    void playLocalQueueSelection(
-      queue,
-      selection.selectedTrackId,
-      selection.state,
-    );
+    void (async () => {
+      if (direction === 1 && selection.selectedTrackId) {
+        const selectedTrack = musicLibrary.state.aggregate.tracks.find(
+          ({ id }) => id === selection.selectedTrackId,
+        ) ?? queue.tracksById.get(selection.selectedTrackId);
+        const key = selectedTrack
+          ? nativeTrackKey(libraryTrackToTrack(selectedTrack, selection.state.currentIndex))
+          : null;
+        if (key && await advancePreparedNativeTrack(key)) return;
+      }
+      await playLocalQueueSelection(queue, selection.selectedTrackId, selection.state);
+    })();
   };
 
   const playNextRadio = async (userInitiated = true) => {
@@ -3528,14 +3844,14 @@ function App() {
       }
       setRecommendationNotice(null);
     } catch {
-      setRecommendationNotice({
+      setRecommendationNotice(appNotice("error", {
         title: "没有减少这首歌的推荐",
         detail: "本地同步目录没有接受这次推荐设置更新。",
         action:
           musicLibrary.state.phase === "unconfigured"
             ? "请先选择同步目录。"
             : "检查同步目录后重试。",
-      });
+      }));
     }
   };
 
@@ -3558,11 +3874,11 @@ function App() {
       }
       setRecommendationNotice(null);
     } catch {
-      setRecommendationNotice({
+      setRecommendationNotice(appNotice("error", {
         title: "没有撤销减少推荐",
         detail: "本地同步目录没有接受这次推荐设置更新。",
         action: "检查同步目录后重试。",
-      });
+      }));
     }
   };
 
@@ -3613,11 +3929,11 @@ function App() {
     attempted.add(selectedEntryId);
     if (videoPartAutoSkipShouldStop(attempted.size)) {
       setVideoPartAutoSkipWaiting(false);
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "已停止自动跳过",
         detail: `连续 ${VIDEO_PART_AUTO_SKIP_LIMIT} 首分 P 播放失败，没有继续请求后面的歌曲。`,
         action: "失败条目仍保留在播放列表中；请稍后手动重试。",
-      });
+      }));
       return false;
     }
     const next = advanceAfterNaturalEnd(state, {
@@ -3626,18 +3942,18 @@ function App() {
     });
     if (!next.selectedTrackId) {
       setVideoPartAutoSkipWaiting(false);
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "播放列表已停止",
         detail: `已跳过 ${attempted.size} 首暂时无法播放的分 P，后面没有可继续播放的歌曲。`,
         action: "失败条目仍保留在播放列表中，可稍后手动重试。",
-      });
+      }));
       return false;
     }
-    setLibraryNotice({
+    setLibraryNotice(appNotice("info", {
       title: "已跳过不可播放的分 P",
       detail: `已跳过 ${attempted.size} 首播放失败的分 P，3 秒后尝试下一首。`,
       action: "点击暂停可停止自动跳过；失败条目仍保留在播放列表中。",
-    });
+    }));
     setPlaybackError(null);
     playbackPhaseRef.current = "idle";
     setPlaybackPhase("idle");
@@ -3654,9 +3970,227 @@ function App() {
     );
   };
 
+  const commitNativePreparedTrack = (
+    track: Track,
+    source: PlaybackSource,
+    commitQueue: () => void,
+  ) => {
+    invalidateAudioRecoveryGeneration();
+    commitQueue();
+    currentTrackRef.current = track;
+    setCurrentTrack(track);
+    setPlaybackSource(source);
+    const nextTime = {
+      currentSeconds: 0,
+      durationSeconds: (durationTextMillis(track.duration) ?? 0) / 1_000,
+    };
+    playbackTimeRef.current = nextTime;
+    setPlaybackTime(nextTime);
+    playbackPhaseRef.current = "resolving";
+    setPlaybackPhase("resolving");
+    setPlaybackError(null);
+    setIsPlaying(false);
+    beginListeningPlaybackRef.current(track, 0);
+    const trackId = recommendationTrackId(track);
+    if (trackId) beginPlaybackBehaviorSession(trackId);
+  };
+
+  const nextNativePreparationCandidate = async (): Promise<{
+    readonly track: Track;
+    readonly source: PlaybackSource;
+    readonly commitQueue: () => void;
+  } | null> => {
+    if (playbackSource === "search" && realQueueState) {
+      const state = setPlaybackMode(realQueueState, playerQueueMode(playMode));
+      const selection = selectNextTrack(state, secureQueueRandomSource);
+      const video = realQueue.find(({ bvid }) => bvid === selection.selectedTrackId);
+      if (!video) return null;
+      const pages = await bilibiliBridge.getVideoPages({ bvid: video.bvid });
+      if (pages.pages.length !== 1) return null;
+      const page = pages.pages[0];
+      const librarySource = sourceFromVideoPage(video, page);
+      const track: Track = {
+        ...videoToTrack(video, Math.max(page.page - 1, 0)),
+        id: `bilibili:${librarySource.bvid}:${librarySource.cid}`,
+        title: composeBilibiliTrackTitle(video.title, page.part, page.page),
+        duration: formatDuration(page.durationSeconds),
+        source: `${video.bvid} · P${page.page}`,
+        cid: librarySource.cid,
+        librarySource,
+        recommendationTrackId: musicLibrary.trackIdForSource(librarySource) ?? recommendationTrackIdForSource(librarySource),
+      };
+      return {
+        track,
+        source: "search",
+        commitQueue: () => setRealQueueState(selection.state),
+      };
+    }
+    if (playbackSource === "radio") {
+      const candidate = recommendations.nextRadio().track;
+      if (!candidate) return null;
+      return {
+        track: libraryTrackToTrack(candidate, 0),
+        source: "radio",
+        commitQueue: () => {
+          setRadioContinuationPhase("idle");
+          setRecommendationNotice(null);
+          setLocalPlaylistQueue(null);
+          setLibraryPlaybackQueue(null);
+          setRealQueue([]);
+          setRealQueueState(null);
+          setVideoPartQueue(null);
+        },
+      };
+    }
+    if (playbackSource === "video_parts" && videoPartQueue) {
+      const state = setPlaybackMode(videoPartQueue.state, playerQueueMode(playMode));
+      const selection = selectNextTrack(state, secureQueueRandomSource);
+      const entry = videoPartQueue.entries.find(({ id }) => id === selection.selectedTrackId);
+      if (!entry) return null;
+      const librarySource = sourceFromVideoPage(entry.video, entry.page);
+      const track: Track = {
+        ...videoToTrack(entry.video, Math.max(entry.page.page - 1, 0)),
+        id: `bilibili:${librarySource.bvid}:${librarySource.cid}`,
+        title: composeBilibiliTrackTitle(entry.video.title, entry.page.part, entry.page.page),
+        duration: formatDuration(entry.page.durationSeconds),
+        source: `${entry.video.bvid} · P${entry.page.page}`,
+        cid: librarySource.cid,
+        librarySource,
+        recommendationTrackId: musicLibrary.trackIdForSource(librarySource) ?? recommendationTrackIdForSource(librarySource),
+      };
+      return {
+        track,
+        source: "video_parts",
+        commitQueue: () => setVideoPartQueue({ ...videoPartQueue, state: selection.state }),
+      };
+    }
+    if (playbackSource === "local_playlist" && localPlaylistQueue) {
+      const state = setPlaybackMode(
+        localPlaylistQueue.state,
+        playMode === "shuffle" ? "shuffle" : playMode === "repeat" ? "repeat-one" : "order",
+      );
+      const selection = selectNextTrack(state, secureQueueRandomSource);
+      const libraryTrack = selection.selectedTrackId
+        ? musicLibrary.state.aggregate.tracks.find(({ id }) => id === selection.selectedTrackId)
+          ?? localPlaylistQueue.tracksById.get(selection.selectedTrackId)
+        : null;
+      if (!libraryTrack) return null;
+      return {
+        track: libraryTrackToTrack(libraryTrack, selection.state.currentIndex),
+        source: "local_playlist",
+        commitQueue: () => setLocalPlaylistQueue({ ...localPlaylistQueue, state: selection.state }),
+      };
+    }
+    if ((playbackSource === "daily" || playbackSource === "discovery") && libraryPlaybackQueue) {
+      const state = setPlaybackMode(libraryPlaybackQueue.state, playerQueueMode(playMode));
+      const selection = advanceAfterNaturalEnd(state, {
+        randomSource: secureQueueRandomSource,
+        isTrackPlayable: (trackId) => {
+          if (playbackSource !== "daily") return true;
+          const candidate = libraryPlaybackQueue.tracksById.get(trackId);
+          const recommendationId = candidate ? recommendationTrackId(candidate) : null;
+          return Boolean(recommendationId && !blockedRecommendationTrackIds.has(recommendationId));
+        },
+      });
+      const track = selection.selectedTrackId
+        ? libraryPlaybackQueue.tracksById.get(selection.selectedTrackId)
+        : null;
+      if (!track) return null;
+      return {
+        track,
+        source: playbackSource,
+        commitQueue: () => setLibraryPlaybackQueue({ ...libraryPlaybackQueue, state: selection.state }),
+      };
+    }
+    return null;
+  };
+
+  useEffect(() => {
+    if (!nativePlaybackActiveRef.current || !isPlaying || playbackPhase !== "ready") return;
+    const generation = ++nativePreparationGenerationRef.current;
+    void nextNativePreparationCandidate().then(async (candidate) => {
+      if (generation !== nativePreparationGenerationRef.current) return;
+      const trackKey = candidate ? nativeTrackKey(candidate.track) : null;
+      if (!candidate || !trackKey || !candidate.track.bvid || !candidate.track.cid) {
+        nativePreparedUiTransitionRef.current = null;
+        await nativePlaybackCoordinatorRef.current!.cancelPrepared();
+        return;
+      }
+      const cid = Number(candidate.track.cid);
+      if (!Number.isSafeInteger(cid) || cid <= 0) return;
+      const transition: NativePreparedUiTransition = {
+        trackKey,
+        streamSessionId: null,
+        commit: () => commitNativePreparedTrack(candidate.track, candidate.source, candidate.commitQueue),
+      };
+      nativePreparedUiTransitionRef.current = transition;
+      const result = await nativePlaybackCoordinatorRef.current!.prepareNext({
+        trackKey,
+        bvid: candidate.track.bvid,
+        cid,
+        qualityPreference: audioQualityValueRef.current,
+      });
+      if (
+        generation !== nativePreparationGenerationRef.current ||
+        nativePreparedUiTransitionRef.current !== transition
+      ) return;
+      if (result.kind === "prepared") transition.streamSessionId = result.prepared.streamSessionId;
+      else nativePreparedUiTransitionRef.current = null;
+    }).catch(() => {
+      if (generation === nativePreparationGenerationRef.current) {
+        nativePreparedUiTransitionRef.current = null;
+      }
+    });
+  }, [
+    currentTrack.id,
+    isPlaying,
+    playbackPhase,
+    playbackSource,
+    playMode,
+    videoPartQueue,
+    realQueue,
+    realQueueState,
+    localPlaylistQueue,
+    libraryPlaybackQueue,
+    audioQualityPreference,
+  ]);
+
+  const advancePreparedNativeTrack = async (trackKey: string): Promise<boolean> => {
+    const transition = nativePreparedUiTransitionRef.current;
+    const prepared = nativePlaybackCoordinatorRef.current!.snapshot().prepared;
+    if (
+      !nativePlaybackActiveRef.current ||
+      !transition ||
+      transition.trackKey !== trackKey ||
+      !prepared ||
+      prepared.trackKey !== trackKey ||
+      prepared.readiness !== "ready"
+    ) return false;
+    settleCurrentPlayback();
+    const result = await nativePlaybackCoordinatorRef.current!.advancePrepared();
+    if (result.kind !== "advanced") return false;
+    nativePreparedUiTransitionRef.current = null;
+    nativeCommittedQualityTrackKeyRef.current = null;
+    transition.commit();
+    return true;
+  };
+
   const moveTrack = (direction: -1 | 1, userInitiated = true) => {
     if (userInitiated && videoPartAutoSkipControllerRef.current.cancel()) {
       setVideoPartAutoSkipWaiting(false);
+    }
+    const preparedTransition = nativePreparedUiTransitionRef.current;
+    if (
+      direction === 1 &&
+      preparedTransition &&
+      nativePlaybackCoordinatorRef.current!.snapshot().prepared?.readiness === "ready"
+    ) {
+      if (userInitiated) {
+        const trackId = recommendationTrackId(currentTrack);
+        if (trackId) recordRecommendationBehavior(() => recommendationBehavior.recordSkip(trackId));
+      }
+      void advancePreparedNativeTrack(preparedTransition.trackKey);
+      return;
     }
     if (playbackSource === "radio") {
       if (direction === 1) void playNextRadio(userInitiated);
@@ -3691,12 +4225,17 @@ function App() {
       if (!selection.selectedTrackId) return;
       settleCurrentPlayback();
       recordManualSkip();
-      void playVideoPartQueueSelection(
-        videoPartQueue,
-        selection.selectedTrackId,
-        selection.state,
-        true,
-      );
+      void (async () => {
+        const entry = videoPartQueue.entries.find(({ id }) => id === selection.selectedTrackId);
+        const key = entry ? `bilibili:${entry.video.bvid}:${entry.page.cid}` : null;
+        if (direction === 1 && key && await advancePreparedNativeTrack(key)) return;
+        await playVideoPartQueueSelection(
+          videoPartQueue,
+          selection.selectedTrackId,
+          selection.state,
+          true,
+        );
+      })();
       return;
     }
     if ((playbackSource === "daily" || playbackSource === "discovery") && libraryPlaybackQueue) {
@@ -3719,11 +4258,32 @@ function App() {
       if (!selection.selectedTrackId) return;
       settleCurrentPlayback();
       recordManualSkip();
-      void playFiniteLibraryQueueSelection(libraryPlaybackQueue, selection.selectedTrackId, selection.state);
+      void (async () => {
+        const candidate = libraryPlaybackQueue.tracksById.get(selection.selectedTrackId!);
+        const key = candidate ? nativeTrackKey(candidate) : null;
+        if (direction === 1 && key && await advancePreparedNativeTrack(key)) return;
+        await playFiniteLibraryQueueSelection(libraryPlaybackQueue, selection.selectedTrackId, selection.state);
+      })();
     }
   };
 
+  nativePlaybackEndedHandlerRef.current = () => moveTrack(1, false);
+
   const playExplicitly = async () => {
+    if (nativePlaybackActiveRef.current && currentTrack.origin === "bilibili") {
+      try {
+        await nativePlaybackBridge.play();
+      } catch {
+        playbackPhaseRef.current = "error";
+        setPlaybackPhase("error");
+        setPlaybackError({
+          title: "无法继续播放",
+          detail: "系统播放器没有接受继续播放请求。",
+          action: "请重新选择当前歌曲。",
+        });
+      }
+      return;
+    }
     const audio = audioRef.current;
     if (currentTrack.origin !== "bilibili" || !audio?.src) {
       return;
@@ -3747,11 +4307,22 @@ function App() {
       setVideoPartAutoSkipWaiting(false);
       playbackPhaseRef.current = "idle";
       setPlaybackPhase("idle");
-      setLibraryNotice({
+      setLibraryNotice(appNotice("info", {
         title: "已停止自动跳过",
         detail: "已按暂停操作取消后续歌曲请求。",
         action: "可稍后从播放列表中手动选择歌曲重试。",
+      }));
+    }
+    if (nativePlaybackActiveRef.current && currentTrack.origin === "bilibili") {
+      settleCurrentPlayback();
+      void nativePlaybackBridge.pause().catch(() => {
+        setPlaybackError({
+          title: "无法暂停播放",
+          detail: "系统播放器没有接受暂停请求。",
+          action: "请重新选择当前歌曲。",
+        });
       });
+      return;
     }
     const audio = audioRef.current;
     if (currentTrack.origin !== "bilibili" || !audio?.src) {
@@ -3766,6 +4337,11 @@ function App() {
   const togglePlayback = async () => {
     if (videoPartAutoSkipWaiting) {
       pauseExplicitly();
+      return;
+    }
+    if (nativePlaybackActiveRef.current) {
+      if (isPlaying) pauseExplicitly();
+      else await playExplicitly();
       return;
     }
     const audio = audioRef.current;
@@ -3848,11 +4424,11 @@ function App() {
           secureQueueRandomSource,
         );
         if (selection.skippedTracks.length) {
-          setLibraryNotice({
+          setLibraryNotice(appNotice("info", {
             title: "已跳过不可用歌曲",
             detail: `自动续播跳过了 ${selection.skippedTracks.length} 首已确认不可用的歌曲。`,
             action: "歌曲仍保留在歌单中，可稍后手动匹配新音源。",
-          });
+          }));
         }
         void playLocalQueueSelection(
           localPlaylistQueue,
@@ -3908,11 +4484,11 @@ function App() {
         },
       });
       if (selection.skippedTrackIds.length) {
-        setLibraryNotice({
+        setLibraryNotice(appNotice("info", {
           title: "已跳过不可用歌曲",
           detail: `自动续播跳过了 ${selection.skippedTrackIds.length} 首已确认不可用的歌曲。`,
           action: "歌曲仍保留，可手动点击并检查或匹配新音源。",
-        });
+        }));
       }
       void playFiniteLibraryQueueSelection(libraryPlaybackQueue, selection.selectedTrackId, selection.state);
       return;
@@ -4088,7 +4664,7 @@ function App() {
       <section className="content-section discovery-popular-section">
         <div className="section-heading"><div><span className="section-kicker">B 站音乐区 · 动态热门</span><h2>热门音乐 UP 主</h2></div>{musicDiscovery.phase === "error" ? <button className="text-button" onClick={() => void loadMusicDiscovery()}>重试<Icon name="refresh" size={15} /></button> : null}</div>
         {musicDiscovery.phase === "loading" ? <div className="discovery-inline-state" role="status"><span className="state-spinner" />正在读取音乐区热门内容</div> : null}
-        {musicDiscovery.phase === "error" ? <div className="discovery-inline-state"><span className="state-symbol">!</span>热门内容暂时不可用</div> : null}
+        {musicDiscovery.phase === "error" ? <div className="discovery-inline-state"><span className="state-symbol is-warning">!</span>热门内容暂时不可用</div> : null}
         {musicDiscovery.phase === "success" ? <div className="album-grid">{musicDiscovery.videos.map((video, index) => {
           const coverUrl = trustedBilibiliImageUrl(video.coverUrl);
           return <article className="album-card" key={video.bvid}>
@@ -4118,12 +4694,12 @@ function App() {
     } else if (state.phase === "cold_start") {
       content = <div className="empty-state"><Icon name="daily" size={28} /><h2>还没有足够的推荐种子</h2><p>先搜索并收藏一些歌曲。</p><button className="secondary-button" onClick={() => navigateTo("search")}>去搜索</button></div>;
     } else if (state.phase === "error") {
-      content = <div className="actionable-state" role="alert"><span className="state-symbol">!</span><div><strong>每日推荐暂时不可用</strong><p>{state.result.error.kind === "insufficient_candidates" ? `当前只有 ${state.result.error.actual} 首可用候选，暂时无法生成完整日推。` : "本次推荐没有生成完成。"}</p><small>检查网络后重试。</small></div><button className="secondary-button" onClick={() => void recommendations.refresh()}>重试</button></div>;
+      content = <div className="actionable-state is-error" role="alert"><AppNoticeIcon level="error" /><div><strong>每日推荐暂时不可用</strong><p>{state.result.error.kind === "insufficient_candidates" ? `当前只有 ${state.result.error.actual} 首可用候选，暂时无法生成完整日推。` : "本次推荐没有生成完成。"}</p><small>检查网络后重试。</small></div><button className="secondary-button" onClick={() => void recommendations.refresh()}>重试</button></div>;
     } else {
       const stale =
         state.phase === "partial" &&
         state.result.daily.provenance.cacheState === "stale";
-      content = <>{state.phase === "partial" && stale ? <div className="actionable-state" role="status"><span className="state-symbol">!</span><div><strong>正在展示旧日推</strong><p>当前显示 {state.result.daily.provenance.localDateKey} 的推荐。</p><small>联网后可重新生成今天的推荐。</small></div><button className="secondary-button" onClick={() => void recommendations.refresh()}>重试</button></div> : null}<TrackTable tracks={dailyRecommendationTracks} onPlay={(track) => void playTrackFromFiniteLibraryQueue(track, "daily", dailyRecommendationTracks)} onOpenDetails={(track) => openTrackDetails(track, "daily")} liked={liked} onLike={toggleLike} onReduceRecommendation={(track) => void reduceRecommendationForTrack(track, "daily")} onUndoRecommendation={(track) => void undoRecommendationForTrack(track)} blockedRecommendationTrackIds={blockedRecommendationTrackIds} undoableRecommendationTrackIds={undoableRecommendationTrackIds} recommendationMutationDisabled={musicLibrary.state.phase === "saving"} onCheckAvailability={(track) => void recheckTrackAvailability(track)} onOpenSource={(track) => void openBilibiliSource(track)} onOpenContextMenu={openSongContextMenu} /></>;
+      content = <>{state.phase === "partial" && stale ? <div className="actionable-state is-warning" role="status"><AppNoticeIcon level="warning" /><div><strong>正在展示旧日推</strong><p>当前显示 {state.result.daily.provenance.localDateKey} 的推荐。</p><small>联网后可重新生成今天的推荐。</small></div><button className="secondary-button" onClick={() => void recommendations.refresh()}>重试</button></div> : null}<TrackTable tracks={dailyRecommendationTracks} onPlay={(track) => void playTrackFromFiniteLibraryQueue(track, "daily", dailyRecommendationTracks)} onOpenDetails={(track) => openTrackDetails(track, "daily")} liked={liked} onLike={toggleLike} onReduceRecommendation={(track) => void reduceRecommendationForTrack(track, "daily")} onUndoRecommendation={(track) => void undoRecommendationForTrack(track)} blockedRecommendationTrackIds={blockedRecommendationTrackIds} undoableRecommendationTrackIds={undoableRecommendationTrackIds} recommendationMutationDisabled={musicLibrary.state.phase === "saving"} onCheckAvailability={(track) => void recheckTrackAvailability(track)} onOpenSource={(track) => void openBilibiliSource(track)} onOpenContextMenu={openSongContextMenu} /></>;
     }
     return (
       <section className="page-section">
@@ -4173,8 +4749,8 @@ function App() {
     if (pending.kind === "play" && pending.pages.length > 1) return null;
     const selectedPage = pending.pages.find(({ cid }) => cid === pending.selectedCid);
     return (
-      <div className="actionable-state" aria-live="polite">
-        <span className="state-symbol">{pending.pages.length > 1 ? "P" : "+"}</span>
+      <div className="actionable-state is-action" aria-live="polite">
+        <span className="state-symbol is-action">{pending.pages.length > 1 ? "P" : "+"}</span>
         <div>
           <strong>{pending.kind === "play" ? "选择要播放的分 P" : pending.kind === "toggle_like" ? "选择要加入我喜欢的分 P" : `将“${pending.video.title}”加入哪个歌单？`}</strong>
           {pending.pages.length > 1 ? <p>请选择分 P。</p> : null}
@@ -4245,8 +4821,8 @@ function App() {
       }
       if (state.phase === "error") {
         return (
-          <div className="actionable-state" role="alert">
-            <span className="state-symbol">!</span>
+          <div className="actionable-state is-error" role="alert">
+            <AppNoticeIcon level="error" />
             <div><strong>{state.error.title}</strong><p>{state.error.detail}</p><small>{state.error.action}</small></div>
             <button className="secondary-button" onClick={() => void bilibiliSearch.search(state.query, state.type, state.page)}>重试第 {state.page} 页</button>
           </div>
@@ -4374,10 +4950,10 @@ function App() {
           <button aria-pressed={searchType === "album"} onClick={() => changeSearchType("album")}>专辑 {albumCount !== null && <span>{albumCount}</span>}</button>
           <button aria-pressed={searchType === "uploader"} onClick={() => changeSearchType("uploader")}>UP 主 {uploaderCount !== null && <span>{uploaderCount}</span>}</button>
         </div>
-        {resolvingSearchVideoBvid ? <div className="actionable-state" role="status"><span className="state-spinner" /><div><strong>正在读取视频分 P</strong><p>{resolvingSearchVideoBvid}</p></div></div> : null}
+        {resolvingSearchVideoBvid ? <div className="actionable-state is-info" role="status"><span className="state-spinner" /><div><strong>正在读取视频分 P</strong><p>{resolvingSearchVideoBvid}</p></div></div> : null}
         {pendingTrackReplacement ? (
-          <div className="actionable-state" aria-live="polite">
-            <span className="state-symbol">!</span>
+          <div className="actionable-state is-action" aria-live="polite">
+            <AppNoticeIcon level="info" />
             <div>
               <strong>为“{pendingTrackReplacement.replacedTrack.bilibiliSnapshot.title}”匹配新音源</strong>
               <p>{pendingTrackReplacement.candidate ? `已明确选择视频：${pendingTrackReplacement.candidate.video.title}` : `已预填建议关键词“${pendingTrackReplacement.suggestedQuery}”，请提交搜索并从结果中选择。`}</p>
@@ -4709,6 +5285,11 @@ function App() {
               <div className="settings-row-copy"><strong>默认音质{actualAudioQuality ? <span className="settings-status">当前 {audioQualityLabel(actualAudioQuality)}</span> : null}</strong><p>自动最佳会优先使用账号和视频实际提供的 Hi-Res，再依次回退至 192K、132K、64K。</p></div>
               <label className="settings-select-label">音质<select value={audioQualityPreference} onChange={(event) => void changeAudioQualityPreference(event.target.value as AudioQualityPreference)}><option value="auto">自动最佳</option><option value="hi_res">Hi-Res</option><option value="192k">192K</option><option value="132k">132K</option><option value="64k">64K</option></select></label>
             </div>
+            <div className="settings-row">
+              <span className="settings-row-icon">▶▶</span>
+              <div className="settings-row-copy"><strong>连续播放{nativePlaybackBackend ? <span className="settings-status">已启用</span> : null}</strong><p>使用双原生播放器提前准备下一首；高级 bit-perfect 输出仍需独立 CoreAudio 后端，当前不会伪装为可用。</p></div>
+              <span className="settings-disabled-label">{nativePlaybackBackend ?? "兼容模式"}</span>
+            </div>
           </div>
         </section>
 
@@ -4733,6 +5314,72 @@ function App() {
   const changeAudioQualityPreference = async (preference: AudioQualityPreference) => {
     setAudioQualityPreference(preference);
     audioQualityPreferenceRef.current!.write(preference);
+    if (
+      nativePlaybackActiveRef.current &&
+      currentTrack.origin === "bilibili" &&
+      currentTrack.bvid &&
+      currentTrack.cid &&
+      playbackPhase !== "resolving"
+    ) {
+      const cid = Number(currentTrack.cid);
+      const trackKey = nativeTrackKey(currentTrack);
+      if (!trackKey || !Number.isSafeInteger(cid) || cid <= 0) return;
+      const resumeAt = playbackTimeRef.current.currentSeconds;
+      const shouldResume = isPlaying;
+      playbackPhaseRef.current = "resolving";
+      setPlaybackPhase("resolving");
+      setPlaybackError(null);
+      const result = await nativePlaybackCoordinatorRef.current!.prepareNext({
+        trackKey,
+        bvid: currentTrack.bvid,
+        cid,
+        qualityPreference: preference,
+        startSeconds: resumeAt,
+      });
+      if (result.kind !== "prepared") {
+        playbackPhaseRef.current = "error";
+        setPlaybackPhase("error");
+        setPlaybackError({
+          title: "音质切换没有准备完成",
+          detail: result.kind === "failed" && result.error instanceof Error
+            ? result.error.message
+            : "新的音频流没有完成预加载。",
+          action: "当前音频会保持原音质播放，可稍后重试。",
+        });
+        return;
+      }
+      const ready = await waitForNativePreparedReady(trackKey, result.prepared.streamSessionId);
+      if (!ready) {
+        await nativePlaybackCoordinatorRef.current!.cancelPrepared();
+        playbackPhaseRef.current = "ready";
+        setPlaybackPhase("ready");
+        setPlaybackError({
+          title: "音质切换等待超时",
+          detail: "新音质在 30 秒内没有达到可连续播放状态。",
+          action: "当前音频没有被打断，可稍后再次切换。",
+        });
+        return;
+      }
+      const advanced = await nativePlaybackCoordinatorRef.current!.advancePrepared({
+        autoplay: shouldResume,
+      });
+      if (advanced.kind !== "advanced") {
+        playbackPhaseRef.current = "error";
+        setPlaybackPhase("error");
+        setPlaybackError({
+          title: "音质切换失败",
+          detail: "系统播放器没有切换到已准备的新音频流。",
+          action: "请重新播放当前歌曲后再试。",
+        });
+        return;
+      }
+      nativeCommittedQualityTrackKeyRef.current = null;
+      nativePendingQualityToastRef.current = advanced.current.actualQuality;
+      playbackPhaseRef.current = shouldResume ? "resolving" : "ready";
+      setPlaybackPhase(shouldResume ? "resolving" : "ready");
+      setPlaybackError(null);
+      return;
+    }
     const audio = audioRef.current;
     if (!audio || currentTrack.origin !== "bilibili" || !currentTrack.bvid || !currentTrack.cid || playbackPhase === "resolving") return;
     const cid = Number(currentTrack.cid);
@@ -4743,7 +5390,6 @@ function App() {
     try {
       const playback = await bilibiliBridge.resolveAudio({ bvid: currentTrack.bvid, cid });
       const selected = selectPreferredAudioStream(playback, preference);
-      setActualAudioQuality(selected.actualQuality);
       audio.pause();
       const loadedMetadata = new Promise<void>((resolve, reject) => {
         const loaded = () => { cleanup(); resolve(); };
@@ -4760,6 +5406,7 @@ function App() {
       await loadedMetadata;
       audio.currentTime = Math.min(resumeAt, Number.isFinite(audio.duration) ? audio.duration : resumeAt);
       if (shouldResume) await audio.play();
+      setActualAudioQuality(selected.actualQuality);
       setPlaybackPhase("ready");
       showPlayerToast(selected.fellBack ? `已回退到 ${audioQualityLabel(selected.actualQuality)}` : `已切换到 ${audioQualityLabel(selected.actualQuality)}`);
     } catch {
@@ -4792,15 +5439,31 @@ function App() {
     }
     event.preventDefault();
     void getCurrentWindow().startDragging().catch(() => {
-      setLibraryNotice({
+      setLibraryNotice(appNotice("warning", {
         title: "窗口拖动暂时不可用",
         detail: "系统没有接受这次原生窗口拖动请求。",
         action: "请更新到最新内测包后重试。",
-      });
+      }));
     });
   };
 
   const changePlaybackPosition = (seconds: number) => {
+    if (nativePlaybackActiveRef.current) {
+      const duration = playbackTimeRef.current.durationSeconds;
+      if (!Number.isFinite(seconds) || duration <= 0) return;
+      const nextSeconds = Math.min(Math.max(0, seconds), duration);
+      const nextTime = { currentSeconds: nextSeconds, durationSeconds: duration };
+      playbackTimeRef.current = nextTime;
+      setPlaybackTime(nextTime);
+      void nativePlaybackBridge.seek(nextSeconds).catch(() => {
+        setPlaybackError({
+          title: "无法跳转播放位置",
+          detail: "系统播放器没有接受这次进度调整。",
+          action: "继续播放或稍后重试。",
+        });
+      });
+      return;
+    }
     const audio = audioRef.current;
     if (
       !audio ||
@@ -4981,14 +5644,14 @@ function App() {
       return <section className="page-section">{profileHeader}<div className="empty-state" aria-live="polite"><span className="state-spinner" /><h2>正在读取投稿</h2></div></section>;
     }
     if (uploaderSpace.phase === "error") {
-      return <section className="page-section">{profileHeader}<div className="actionable-state" role="alert"><span className="state-symbol">!</span><div><strong>{uploaderSpace.error.title}</strong><p>{uploaderSpace.error.detail}</p><small>{uploaderSpace.error.action}</small></div><button className="secondary-button" onClick={() => void loadUploaderSpacePage(identity, uploaderSpace.page)}>重试第 {uploaderSpace.page} 页</button></div></section>;
+      return <section className="page-section">{profileHeader}<div className="actionable-state is-error" role="alert"><AppNoticeIcon level="error" /><div><strong>{uploaderSpace.error.title}</strong><p>{uploaderSpace.error.detail}</p><small>{uploaderSpace.error.action}</small></div><button className="secondary-button" onClick={() => void loadUploaderSpacePage(identity, uploaderSpace.page)}>重试第 {uploaderSpace.page} 页</button></div></section>;
     }
     const { data } = uploaderSpace;
     const tracks = data.items.map(videoToTrack);
     const albumPanel = uploaderAlbums.phase === "loading" && uploaderAlbums.identity.mid === identity.mid
       ? <div className="uploader-albums"><div className="result-provenance"><strong>专辑</strong></div><div className="empty-state" aria-live="polite"><span className="state-spinner" /><h2>正在读取专辑</h2></div></div>
       : uploaderAlbums.phase === "error" && uploaderAlbums.identity.mid === identity.mid
-        ? <div className="uploader-albums"><div className="result-provenance"><strong>专辑</strong></div><div className="actionable-state" role="alert"><span className="state-symbol">!</span><div><strong>{uploaderAlbums.error.title}</strong><p>{uploaderAlbums.error.detail}</p><small>{uploaderAlbums.error.action}</small></div><button className="secondary-button" onClick={() => void loadUploaderAlbumsPage(identity, uploaderAlbums.page)}>重试</button></div></div>
+        ? <div className="uploader-albums"><div className="result-provenance"><strong>专辑</strong></div><div className="actionable-state is-error" role="alert"><AppNoticeIcon level="error" /><div><strong>{uploaderAlbums.error.title}</strong><p>{uploaderAlbums.error.detail}</p><small>{uploaderAlbums.error.action}</small></div><button className="secondary-button" onClick={() => void loadUploaderAlbumsPage(identity, uploaderAlbums.page)}>重试</button></div></div>
         : uploaderAlbums.phase === "success" && uploaderAlbums.identity.mid === identity.mid
           ? <div className="uploader-albums"><div className="result-provenance"><strong>专辑 · 第 {uploaderAlbums.data.page} 页</strong><span>{uploaderAlbums.data.reportedTotal} 张</span></div>{uploaderAlbums.data.items.length ? <div className="search-album-list">{uploaderAlbums.data.items.map((album, index) => { const cover = trustedBilibiliImageUrl(album.coverUrl); return <article className="search-album-card" key={album.seasonId}><button className={`search-album-cover tone-${toneForIndex(index)}`} onClick={() => void openUploaderAlbum(album)} aria-label={`打开专辑 ${album.title}`}>{cover ? <img src={cover} alt="" /> : <span>{album.title.slice(0, 1)}</span>}<small>{album.totalItems} 首</small></button><button className="search-album-copy" onClick={() => void openUploaderAlbum(album)}><strong>{album.title}</strong><span>B 站合集</span><small>{album.totalItems} 首</small></button><div className="search-album-actions"><button className="secondary-button" onClick={() => void openUploaderAlbum(album)}>查看专辑</button></div></article>; })}</div> : <div className="empty-state"><Icon name="album" size={28} /><h2>这个 UP 主还没有公开专辑</h2></div>}<div className="search-tabs" aria-label="UP 主专辑分页"><button disabled={uploaderAlbums.data.page <= 1} onClick={() => void loadUploaderAlbumsPage(identity, uploaderAlbums.data.page - 1)}>上一页</button><span>第 {uploaderAlbums.data.page} 页</span><button disabled={uploaderAlbums.data.page * uploaderAlbums.data.pageSize >= uploaderAlbums.data.reportedTotal} onClick={() => void loadUploaderAlbumsPage(identity, uploaderAlbums.data.page + 1)}>下一页</button></div></div>
           : null;
@@ -5193,15 +5856,18 @@ function App() {
     return renderPlaylist(activeSection);
   };
 
-  const visibleLibraryNotice = libraryNotice ?? recommendationNotice ?? (
+  const visibleLibraryNotice: AppNotice | null = libraryNotice ?? recommendationNotice ?? (
     musicLibrary.state.phase === "error" && musicLibrary.state.error
-      ? {
+      ? appNotice("error", {
           title: "本地音乐库不可用",
           detail: musicLibrary.state.error,
           action: "检查同步目录内容与权限后重试；损坏或旧版快照不会被静默覆盖。",
-        }
+        })
       : null
   );
+  const activeGlobalNotice = playbackError
+    ? appNotice("error", playbackError)
+    : visibleLibraryNotice;
   const localQueueActive = playbackSource === "local_playlist" && localPlaylistQueue;
   const hasCurrentRealTrack = currentTrack.origin === "bilibili";
   const activeFiniteQueueState = localQueueActive
@@ -5346,13 +6012,17 @@ function App() {
 
       {renderVideoPartPlaybackPage()}
 
-      {(playbackPhase === "resolving" || playbackError || visibleLibraryNotice) && (
-        <div className={playbackError || visibleLibraryNotice ? "playback-alert is-error" : "playback-alert"} role={playbackError || visibleLibraryNotice ? "alert" : "status"} aria-live="polite">
-          {playbackPhase === "resolving" && !playbackError && !visibleLibraryNotice ? <><span className="state-spinner" /><div><strong>正在准备 B 站音频</strong><span>读取分 P 并解析第一个分 P 的音频流。</span></div></> : null}
-          {playbackError ? <><span className="state-symbol">!</span><div><strong>{playbackError.title}</strong><span>{playbackError.detail}</span><small>{playbackError.action}</small></div><button className="icon-button" onClick={() => setPlaybackError(null)} aria-label="关闭播放错误">×</button></> : null}
-          {!playbackError && visibleLibraryNotice ? <><span className="state-symbol">!</span><div><strong>{visibleLibraryNotice.title}</strong><span>{visibleLibraryNotice.detail}</span><small>{visibleLibraryNotice.action}</small></div><button className="icon-button" onClick={() => { if (libraryNotice) setLibraryNotice(null); else setRecommendationNotice(null); }} aria-label="关闭非阻断提示">×</button></> : null}
+      {playbackPhase === "resolving" && !activeGlobalNotice ? <div className="playback-alert" role="status" aria-live="polite"><span className="state-spinner" /><div><strong>正在准备 B 站音频</strong><span>读取分 P 并解析第一个分 P 的音频流。</span></div></div> : null}
+
+      {activeGlobalNotice ? <div className={`app-notice app-notice-${activeGlobalNotice.level}`} role={activeGlobalNotice.level === "error" ? "alert" : "status"} aria-live={activeGlobalNotice.level === "error" ? "assertive" : "polite"}>
+        <AppNoticeIcon level={activeGlobalNotice.level} />
+        <div className={activeGlobalNotice.level === "success" ? "app-notice-copy is-compact" : "app-notice-copy"}>
+          <strong>{activeGlobalNotice.title}</strong>
+          {activeGlobalNotice.detail ? <span>{activeGlobalNotice.detail}</span> : null}
+          {activeGlobalNotice.level !== "success" && activeGlobalNotice.action ? <small>{activeGlobalNotice.action}</small> : null}
         </div>
-      )}
+        {activeGlobalNotice.level !== "success" ? <button className="app-notice-close" onClick={() => { if (playbackError) setPlaybackError(null); else if (libraryNotice) setLibraryNotice(null); else setRecommendationNotice(null); }} aria-label={`关闭提醒：${activeGlobalNotice.title}`}>×</button> : null}
+      </div> : null}
 
       {playModeToast ? <div key={playModeToast.id} className="play-mode-toast" role="status" aria-live="polite">{playModeToast.label}</div> : null}
 

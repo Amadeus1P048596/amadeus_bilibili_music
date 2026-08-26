@@ -59,6 +59,7 @@ export type {
   FavoriteResourceKind,
   PlaylistUploader,
   PollQrLoginRequest,
+  PreparedAudioPlayback,
   QrLoginPollResult,
   QrLoginStatus,
   QrLoginTicket,

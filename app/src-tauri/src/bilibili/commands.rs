@@ -5,12 +5,13 @@ use tauri::{AppHandle, Emitter, State};
 use super::dto::{
     AudioPlaybackInfo, AuthStatus, BackendHealth, BilibiliAccountProfile, CollectionCatalogPage,
     CollectionItemsPage, FavoriteFolderList, FavoriteItemsPage, MusicRankingResult,
-    QrLoginPollResult, QrLoginTicket, RelatedVideoCandidates, SearchPage, UploaderFollowResult,
-    UploaderSearchItem, UploaderVideosPage, VideoCoinResult, VideoContextResult, VideoLikeResult,
-    VideoOwnerResult, VideoPagesResult, VideoSearchItem,
+    PreparedAudioPlayback, QrLoginPollResult, QrLoginTicket, RelatedVideoCandidates, SearchPage,
+    UploaderFollowResult, UploaderSearchItem, UploaderVideosPage, VideoCoinResult,
+    VideoContextResult, VideoLikeResult, VideoOwnerResult, VideoPagesResult, VideoSearchItem,
 };
 use super::error::BilibiliError;
 use super::{AudioStreamBridgeState, BilibiliState};
+use crate::native_playback::NativePlaybackCommandState;
 
 pub const BILIBILI_AUTH_STATUS_CHANGED_EVENT: &str = "amadeus://bilibili/auth-status-changed";
 
@@ -163,11 +164,50 @@ pub async fn bilibili_resolve_audio(
     cid: u64,
     state: State<'_, BilibiliState>,
     audio_streams: State<'_, AudioStreamBridgeState>,
+    native_operations: State<'_, NativePlaybackCommandState>,
     app: AppHandle,
 ) -> Result<AudioPlaybackInfo, BilibiliError> {
     let playback =
         run_authenticated_api_call(&state, &app, state.resolve_audio(&bvid, cid)).await?;
+    let _operation = native_operations.lock().await;
     audio_streams.publish(playback)
+}
+
+#[tauri::command]
+pub async fn bilibili_prepare_audio(
+    bvid: String,
+    cid: u64,
+    state: State<'_, BilibiliState>,
+    audio_streams: State<'_, AudioStreamBridgeState>,
+    native_operations: State<'_, NativePlaybackCommandState>,
+    app: AppHandle,
+) -> Result<PreparedAudioPlayback, BilibiliError> {
+    let playback =
+        run_authenticated_api_call(&state, &app, state.resolve_audio(&bvid, cid)).await?;
+    let _operation = native_operations.lock().await;
+    crate::native_playback::events::reconcile_and_emit(&app)
+        .await
+        .map_err(|message| BilibiliError::contract("audio_playback", message))?;
+    audio_streams.publish_prepared(playback)
+}
+
+#[tauri::command]
+pub async fn bilibili_promote_prepared_audio(
+    session_id: String,
+    audio_streams: State<'_, AudioStreamBridgeState>,
+    native_operations: State<'_, NativePlaybackCommandState>,
+) -> Result<bool, BilibiliError> {
+    let _operation = native_operations.lock().await;
+    audio_streams.promote_prepared(&session_id)
+}
+
+#[tauri::command]
+pub async fn bilibili_clear_prepared_audio(
+    audio_streams: State<'_, AudioStreamBridgeState>,
+    native_operations: State<'_, NativePlaybackCommandState>,
+) -> Result<bool, BilibiliError> {
+    let _operation = native_operations.lock().await;
+    audio_streams.clear_prepared()
 }
 
 #[tauri::command]

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     net::{Ipv4Addr, SocketAddrV4, TcpListener},
     sync::{Arc, RwLock},
@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use super::{
     client::{BILIBILI_CONNECT_TIMEOUT, BILIBILI_REFERER, USER_AGENT as BILIBILI_USER_AGENT},
-    dto::AudioPlaybackInfo,
+    dto::{AudioPlaybackInfo, PreparedAudioPlayback},
     error::BilibiliError,
 };
 
@@ -40,7 +40,18 @@ struct AudioStreamBridgeInner {
     port: u16,
     expected_host: String,
     client: reqwest::Client,
-    active_streams: RwLock<HashMap<[u8; TOKEN_BYTES], RemoteAudioStream>>,
+    sessions: RwLock<AudioStreamSessions>,
+}
+
+#[derive(Default)]
+struct AudioStreamSessions {
+    current: Option<AudioStreamSession>,
+    prepared: Option<AudioStreamSession>,
+}
+
+struct AudioStreamSession {
+    id: [u8; TOKEN_BYTES],
+    streams: HashMap<[u8; TOKEN_BYTES], RemoteAudioStream>,
 }
 
 struct RemoteAudioStream {
@@ -78,7 +89,7 @@ impl AudioStreamBridgeState {
                 port,
                 expected_host: format!("127.0.0.1:{port}"),
                 client,
-                active_streams: RwLock::new(HashMap::new()),
+                sessions: RwLock::new(AudioStreamSessions::default()),
             }),
         };
         let server_state = state.clone();
@@ -95,62 +106,164 @@ impl AudioStreamBridgeState {
         Ok(state)
     }
 
-    pub fn publish(
-        &self,
-        mut playback: AudioPlaybackInfo,
-    ) -> Result<AudioPlaybackInfo, BilibiliError> {
-        let mut validated = Vec::with_capacity(playback.streams.len());
-        for stream in &mut playback.streams {
-            let mut remote_urls = Vec::with_capacity(1 + stream.backup_urls.len());
-            for remote_url in std::iter::once(std::mem::take(&mut stream.base_url))
-                .chain(stream.backup_urls.drain(..))
-            {
-                if let Ok(remote_url) = validate_remote_audio_url(remote_url) {
-                    remote_urls.push(remote_url);
-                }
-            }
-            if remote_urls.is_empty() {
-                return Err(BilibiliError::contract(
-                    AUDIO_CAPABILITY,
-                    "audio stream has no allowed HTTPS CDN origin",
-                ));
-            }
-            let mime_type = validate_audio_mime_type(&stream.mime_type)?;
-            validated.push(RemoteAudioStream {
-                remote_urls,
-                mime_type,
-            });
-        }
-        self.publish_validated(playback, validated)
+    pub fn publish(&self, playback: AudioPlaybackInfo) -> Result<AudioPlaybackInfo, BilibiliError> {
+        let (mut playback, validated) = validate_playback(playback)?;
+        let mut sessions = self.lock_sessions()?;
+        let session = self.build_session(&mut playback, validated, &sessions)?;
+        sessions.current = Some(session);
+        sessions.prepared = None;
+        Ok(playback)
     }
 
+    pub fn publish_prepared(
+        &self,
+        playback: AudioPlaybackInfo,
+    ) -> Result<PreparedAudioPlayback, BilibiliError> {
+        let (mut playback, validated) = validate_playback(playback)?;
+        let mut sessions = self.lock_sessions()?;
+        let session = self.build_session(&mut playback, validated, &sessions)?;
+        let session_id = encode_token(&session.id);
+        sessions.prepared = Some(session);
+        Ok(PreparedAudioPlayback {
+            session_id,
+            playback,
+        })
+    }
+
+    pub fn promote_prepared(&self, session_id: &str) -> Result<bool, BilibiliError> {
+        let Some(session_id) = decode_token(session_id) else {
+            return Ok(false);
+        };
+        let mut sessions = self.lock_sessions()?;
+        if sessions.prepared.as_ref().map(|session| session.id) != Some(session_id) {
+            return Ok(false);
+        }
+        sessions.current = sessions.prepared.take();
+        Ok(true)
+    }
+
+    pub fn clear_prepared(&self) -> Result<bool, BilibiliError> {
+        let mut sessions = self.lock_sessions()?;
+        Ok(sessions.prepared.take().is_some())
+    }
+
+    pub fn clear_all(&self) -> Result<(), BilibiliError> {
+        let mut sessions = self.lock_sessions()?;
+        sessions.current = None;
+        sessions.prepared = None;
+        Ok(())
+    }
+
+    pub fn is_prepared_session(&self, session_id: &str) -> Result<bool, BilibiliError> {
+        let Some(session_id) = decode_token(session_id) else {
+            return Ok(false);
+        };
+        let sessions = self.inner.sessions.read().map_err(|_| {
+            BilibiliError::contract(AUDIO_CAPABILITY, "audio stream registry lock was poisoned")
+        })?;
+        Ok(sessions.prepared.as_ref().map(|session| session.id) == Some(session_id))
+    }
+
+    pub fn is_active_local_stream_url(&self, raw_url: &str) -> bool {
+        let Some(token) = self.local_stream_token(raw_url) else {
+            return false;
+        };
+        self.stream_for_token(&token).is_some()
+    }
+
+    pub fn is_current_local_stream_url(&self, raw_url: &str) -> Result<bool, BilibiliError> {
+        let Some(token) = self.local_stream_token(raw_url) else {
+            return Ok(false);
+        };
+        let sessions = self.inner.sessions.read().map_err(|_| {
+            BilibiliError::contract(AUDIO_CAPABILITY, "audio stream registry lock was poisoned")
+        })?;
+        Ok(sessions
+            .current
+            .as_ref()
+            .is_some_and(|session| session.streams.contains_key(&token)))
+    }
+
+    pub fn prepared_session_matches_url(
+        &self,
+        session_id: &str,
+        raw_url: &str,
+    ) -> Result<bool, BilibiliError> {
+        let Some(session_id) = decode_token(session_id) else {
+            return Ok(false);
+        };
+        let Some(token) = self.local_stream_token(raw_url) else {
+            return Ok(false);
+        };
+        let sessions = self.inner.sessions.read().map_err(|_| {
+            BilibiliError::contract(AUDIO_CAPABILITY, "audio stream registry lock was poisoned")
+        })?;
+        Ok(sessions.prepared.as_ref().is_some_and(|session| {
+            session.id == session_id && session.streams.contains_key(&token)
+        }))
+    }
+
+    fn local_stream_token(&self, raw_url: &str) -> Option<[u8; TOKEN_BYTES]> {
+        let url = Url::parse(raw_url).ok()?;
+        if url.scheme() != "http"
+            || url.host_str() != Some("127.0.0.1")
+            || url.port() != Some(self.inner.port)
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
+        }
+        decode_token(url.path().strip_prefix(AUDIO_ROUTE_PREFIX)?)
+    }
+
+    #[cfg(test)]
     fn publish_validated(
         &self,
         mut playback: AudioPlaybackInfo,
         validated: Vec<RemoteAudioStream>,
     ) -> Result<AudioPlaybackInfo, BilibiliError> {
+        let mut sessions = self.lock_sessions()?;
+        let session = self.build_session(&mut playback, validated, &sessions)?;
+        sessions.current = Some(session);
+        sessions.prepared = None;
+        Ok(playback)
+    }
+
+    fn lock_sessions(
+        &self,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, AudioStreamSessions>, BilibiliError> {
+        self.inner.sessions.write().map_err(|_| {
+            BilibiliError::contract(AUDIO_CAPABILITY, "audio stream registry lock was poisoned")
+        })
+    }
+
+    fn build_session(
+        &self,
+        playback: &mut AudioPlaybackInfo,
+        validated: Vec<RemoteAudioStream>,
+        sessions: &AudioStreamSessions,
+    ) -> Result<AudioStreamSession, BilibiliError> {
         if playback.streams.len() != validated.len() || playback.streams.is_empty() {
             return Err(BilibiliError::contract(
                 AUDIO_CAPABILITY,
                 "audio stream bridge received an invalid stream set",
             ));
         }
-
-        let mut next = HashMap::with_capacity(validated.len());
+        let mut existing = sessions.tokens();
+        let session_id = unique_token(&existing)?;
+        existing.insert(session_id);
+        let mut streams = HashMap::with_capacity(validated.len());
         for (stream, remote) in playback.streams.iter_mut().zip(validated) {
-            let token = unique_token(&next)?;
+            let token = unique_token(&existing)?;
+            existing.insert(token);
             stream.base_url = self.local_stream_url(&token);
             stream.backup_urls.clear();
-            next.insert(token, remote);
+            streams.insert(token, remote);
         }
-
-        let mut active = self.inner.active_streams.write().map_err(|_| {
-            BilibiliError::contract(AUDIO_CAPABILITY, "audio stream registry lock was poisoned")
-        })?;
-        // One resolve represents one active playback session. Replacing this map
-        // revokes every quality token from the previous track or recovery attempt.
-        *active = next;
-        Ok(playback)
+        Ok(AudioStreamSession {
+            id: session_id,
+            streams,
+        })
     }
 
     fn local_stream_url(&self, token: &[u8; TOKEN_BYTES]) -> String {
@@ -162,12 +275,59 @@ impl AudioStreamBridgeState {
     }
 
     fn stream_for_token(&self, token: &[u8; TOKEN_BYTES]) -> Option<RemoteAudioStream> {
-        self.inner
-            .active_streams
-            .read()
-            .ok()
-            .and_then(|active| active.get(token).cloned())
+        self.inner.sessions.read().ok().and_then(|sessions| {
+            sessions
+                .current
+                .as_ref()
+                .and_then(|session| session.streams.get(token))
+                .or_else(|| {
+                    sessions
+                        .prepared
+                        .as_ref()
+                        .and_then(|session| session.streams.get(token))
+                })
+                .cloned()
+        })
     }
+}
+
+impl AudioStreamSessions {
+    fn tokens(&self) -> HashSet<[u8; TOKEN_BYTES]> {
+        self.current
+            .iter()
+            .chain(self.prepared.iter())
+            .flat_map(|session| std::iter::once(&session.id).chain(session.streams.keys()))
+            .copied()
+            .collect()
+    }
+}
+
+fn validate_playback(
+    mut playback: AudioPlaybackInfo,
+) -> Result<(AudioPlaybackInfo, Vec<RemoteAudioStream>), BilibiliError> {
+    let mut validated = Vec::with_capacity(playback.streams.len());
+    for stream in &mut playback.streams {
+        let mut remote_urls = Vec::with_capacity(1 + stream.backup_urls.len());
+        for remote_url in std::iter::once(std::mem::take(&mut stream.base_url))
+            .chain(stream.backup_urls.drain(..))
+        {
+            if let Ok(remote_url) = validate_remote_audio_url(remote_url) {
+                remote_urls.push(remote_url);
+            }
+        }
+        if remote_urls.is_empty() {
+            return Err(BilibiliError::contract(
+                AUDIO_CAPABILITY,
+                "audio stream has no allowed HTTPS CDN origin",
+            ));
+        }
+        let mime_type = validate_audio_mime_type(&stream.mime_type)?;
+        validated.push(RemoteAudioStream {
+            remote_urls,
+            mime_type,
+        });
+    }
+    Ok((playback, validated))
 }
 
 async fn serve_audio(
@@ -291,15 +451,13 @@ fn validate_audio_mime_type(mime_type: &str) -> Result<HeaderValue, BilibiliErro
         .map_err(|_| BilibiliError::contract(AUDIO_CAPABILITY, "audio stream MIME type is invalid"))
 }
 
-fn unique_token(
-    existing: &HashMap<[u8; TOKEN_BYTES], RemoteAudioStream>,
-) -> Result<[u8; TOKEN_BYTES], BilibiliError> {
+fn unique_token(existing: &HashSet<[u8; TOKEN_BYTES]>) -> Result<[u8; TOKEN_BYTES], BilibiliError> {
     loop {
         let mut token = [0_u8; TOKEN_BYTES];
         getrandom::fill(&mut token).map_err(|_| {
             BilibiliError::contract(AUDIO_CAPABILITY, "secure audio token generation failed")
         })?;
-        if !existing.contains_key(&token) {
+        if !existing.contains(&token) {
             return Ok(token);
         }
     }
@@ -445,6 +603,100 @@ mod tests {
                 .stream_for_token(&decode_token(first_token).unwrap())
                 .is_none());
         }
+    }
+
+    #[test]
+    fn prepared_session_preserves_current_and_replaces_only_previous_prepared() {
+        let bridge = AudioStreamBridgeState::start().unwrap();
+        let current = bridge
+            .publish(playback_fixture(
+                "https://upos-sz-mirrorcos.bilivideo.com/audio.m4s?secret=current",
+            ))
+            .unwrap();
+        let current_token =
+            decode_token(current.streams[0].base_url.rsplit('/').next().unwrap()).unwrap();
+
+        let first_prepared = bridge
+            .publish_prepared(playback_fixture(
+                "https://upos-hz-mirrorhw.bilivideo.com/audio.m4s?secret=prepared-one",
+            ))
+            .unwrap();
+        let first_prepared_token = decode_token(
+            first_prepared.playback.streams[0]
+                .base_url
+                .rsplit('/')
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(bridge.is_active_local_stream_url(&current.streams[0].base_url));
+        assert!(bridge.is_active_local_stream_url(&first_prepared.playback.streams[0].base_url));
+        assert!(bridge
+            .is_current_local_stream_url(&current.streams[0].base_url)
+            .unwrap());
+        assert!(!bridge
+            .is_current_local_stream_url(&first_prepared.playback.streams[0].base_url)
+            .unwrap());
+        assert!(bridge
+            .prepared_session_matches_url(
+                &first_prepared.session_id,
+                &first_prepared.playback.streams[0].base_url,
+            )
+            .unwrap());
+        assert!(!bridge
+            .prepared_session_matches_url(&first_prepared.session_id, &current.streams[0].base_url,)
+            .unwrap());
+        assert!(!bridge.is_active_local_stream_url("https://example.invalid/audio"));
+        assert!(bridge.stream_for_token(&current_token).is_some());
+        assert!(bridge.stream_for_token(&first_prepared_token).is_some());
+
+        let second_prepared = bridge
+            .publish_prepared(playback_fixture(
+                "https://upos-hz-mirrorhw.bilivideo.com/audio.m4s?secret=prepared-two",
+            ))
+            .unwrap();
+        let second_prepared_token = decode_token(
+            second_prepared.playback.streams[0]
+                .base_url
+                .rsplit('/')
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(bridge.stream_for_token(&current_token).is_some());
+        assert!(bridge.stream_for_token(&first_prepared_token).is_none());
+        assert!(bridge.stream_for_token(&second_prepared_token).is_some());
+        assert!(!bridge.promote_prepared(&first_prepared.session_id).unwrap());
+    }
+
+    #[test]
+    fn promoting_prepared_revokes_old_current_and_keeps_prepared_tokens() {
+        let bridge = AudioStreamBridgeState::start().unwrap();
+        let current = bridge
+            .publish(playback_fixture(
+                "https://upos-sz-mirrorcos.bilivideo.com/audio.m4s?secret=current",
+            ))
+            .unwrap();
+        let current_token =
+            decode_token(current.streams[0].base_url.rsplit('/').next().unwrap()).unwrap();
+        let prepared = bridge
+            .publish_prepared(playback_fixture(
+                "https://upos-hz-mirrorhw.bilivideo.com/audio.m4s?secret=prepared",
+            ))
+            .unwrap();
+        let prepared_token = decode_token(
+            prepared.playback.streams[0]
+                .base_url
+                .rsplit('/')
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert!(bridge.promote_prepared(&prepared.session_id).unwrap());
+        assert!(bridge.stream_for_token(&current_token).is_none());
+        assert!(bridge.stream_for_token(&prepared_token).is_some());
+        assert!(!bridge.clear_prepared().unwrap());
     }
 
     #[tokio::test]

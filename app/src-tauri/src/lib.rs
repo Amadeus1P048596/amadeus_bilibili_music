@@ -1,11 +1,13 @@
 mod bilibili;
 mod credential;
+mod native_playback;
 mod recommendation;
 mod storage;
 #[cfg(desktop)]
 mod system_controls;
 
 use bilibili::{commands, AudioStreamBridgeState, BilibiliState};
+use native_playback::NativePlaybackCommandState;
 use recommendation::RecommendationBehaviorState;
 use storage::StorageState;
 #[cfg(desktop)]
@@ -45,10 +47,12 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(BilibiliState::new())
+        .manage(NativePlaybackCommandState::default())
         .manage(RecommendationBehaviorState::default())
         .manage(StorageState::default())
         .setup(|app| {
             app.manage(AudioStreamBridgeState::start()?);
+            native_playback::events::install(app);
 
             #[cfg(desktop)]
             system_controls::install(app)?;
@@ -77,6 +81,21 @@ pub fn run() {
             commands::bilibili_get_video_owner,
             commands::bilibili_get_video_context,
             commands::bilibili_resolve_audio,
+            commands::bilibili_prepare_audio,
+            commands::bilibili_promote_prepared_audio,
+            commands::bilibili_clear_prepared_audio,
+            native_playback::commands::native_player_capabilities,
+            native_playback::commands::native_player_load_current,
+            native_playback::commands::native_player_prepare_next,
+            native_playback::commands::native_player_advance_prepared,
+            native_playback::commands::native_player_clear_prepared,
+            native_playback::commands::native_player_play,
+            native_playback::commands::native_player_pause,
+            native_playback::commands::native_player_seek,
+            native_playback::commands::native_player_stop,
+            native_playback::commands::native_player_set_volume,
+            native_playback::commands::native_player_set_output_policy,
+            native_playback::commands::native_player_snapshot,
             commands::bilibili_related_videos,
             commands::bilibili_list_uploader_collections,
             commands::bilibili_list_collection_items,

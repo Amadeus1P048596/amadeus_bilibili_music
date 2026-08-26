@@ -27,12 +27,13 @@ const testBoundary = vi.hoisted(() => ({
     },
   } as unknown,
   mediaPlay: vi.fn<() => Promise<void>>(),
-  musicLibraryMutation: vi.fn<() => Promise<void>>(),
+  musicLibraryMutation: vi.fn<() => Promise<unknown>>(),
   musicLibraryApplyEdit: vi.fn(),
   openUrl: vi.fn<() => Promise<void>>(),
   recommendationBehavior: vi.fn<() => Promise<void>>(),
   search: vi.fn<() => Promise<void>>(),
   startDragging: vi.fn<() => Promise<void>>(),
+  scrollCurrentPlaybackQueueItemIntoView: vi.fn(),
   configureSystemMenuBarPlayer: vi.fn<() => Promise<void>>(),
   updateSystemPlayerState: vi.fn<() => Promise<void>>(),
   subscribeToSystemPlayerControls: vi.fn<() => Promise<() => void>>(),
@@ -201,6 +202,11 @@ vi.mock("../features/bilibili/useBilibiliAuth", () => ({
     refreshAfterQrLogin: testBoundary.resolved,
     logout: testBoundary.resolved,
   }),
+}));
+
+vi.mock("../features/player/scrollCurrentPlaybackQueueItemIntoView", () => ({
+  scrollCurrentPlaybackQueueItemIntoView:
+    testBoundary.scrollCurrentPlaybackQueueItemIntoView,
 }));
 
 vi.mock("../features/bilibili/useQrLogin", () => ({
@@ -374,6 +380,7 @@ describe("App UI integration", () => {
     testBoundary.recommendationBehavior.mockReset().mockResolvedValue(undefined);
     testBoundary.search.mockReset().mockResolvedValue(undefined);
     testBoundary.startDragging.mockReset().mockResolvedValue(undefined);
+    testBoundary.scrollCurrentPlaybackQueueItemIntoView.mockReset();
     testBoundary.updateSystemPlayerState.mockReset().mockResolvedValue(undefined);
     testBoundary.configureSystemMenuBarPlayer.mockReset().mockResolvedValue(undefined);
     testBoundary.subscribeToSystemPlayerControls
@@ -497,6 +504,27 @@ describe("App UI integration", () => {
     ]);
     expect(within(menu).queryByText("下载")).toBeNull();
     expect(within(menu).queryByText("分享")).toBeNull();
+  });
+
+  it("presents a routine playlist result as a compact success notice", async () => {
+    const user = userEvent.setup();
+    testBoundary.aggregate = aggregateWithRegularPlaylist();
+    testBoundary.libraryPhase = "ready";
+    testBoundary.musicLibraryMutation.mockResolvedValue(true);
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: /测试歌单/ }));
+    const song = screen.getByText(/第一首/).closest('[role="row"]');
+    if (!song) throw new Error("song row is missing");
+    fireEvent.contextMenu(song, { clientX: 420, clientY: 260 });
+    await user.click(within(screen.getByRole("menu", { name: /歌曲操作/ })).getByRole("menuitem", { name: "添加到本地歌单" }));
+    await user.click(within(screen.getByRole("dialog", { name: /歌曲操作/ })).getByRole("button", { name: "测试歌单" }));
+
+    const notice = await screen.findByRole("status");
+    expect(notice.classList.contains("app-notice-success")).toBe(true);
+    expect(within(notice).getByText("已加入歌单")).toBeTruthy();
+    expect(within(notice).getByText("测试歌单")).toBeTruthy();
+    expect(within(notice).queryByRole("button")).toBeNull();
   });
 
   it("shows one current music-ranking video per uploader without daily or radio promotion", async () => {
@@ -712,6 +740,41 @@ describe("App UI integration", () => {
     expect(screen.getByRole("heading", { name: "推荐现场合集 · 水星记" })).toBeTruthy();
   });
 
+  it("presents a stale daily fallback as a warning instead of an error", async () => {
+    const staleTrack = recommendationTrack("stale-daily", "3", "旧日推歌曲");
+    testBoundary.aggregate = {
+      ...emptyAggregate(),
+      tracks: [staleTrack],
+    };
+    testBoundary.recommendationsState = {
+      phase: "partial",
+      result: {
+        kind: "partial",
+        daily: {
+          tracks: [staleTrack],
+          provenance: {
+            modelUpdateCount: 0,
+            policySchemaVersion: 1,
+            retrievalStrategyVersion: 3,
+            localDateKey: "2026-08-20",
+            candidateCount: 1,
+            cacheState: "stale",
+          },
+        },
+        diagnostics: { seedCount: 1, candidateCount: 1, items: [] },
+      },
+    };
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    await user.click(screen.getByRole("button", { name: /^每日推荐/ }));
+    const warning = screen.getByText("正在展示旧日推").closest(".actionable-state");
+    expect(warning?.classList.contains("is-warning")).toBe(true);
+    expect(warning?.getAttribute("role")).toBe("status");
+    expect(warning?.querySelector(".state-symbol")).toBeNull();
+    await expectNoHeadlessAccessibilityViolations(container);
+  });
+
   it("does not offer source replacement inside the special liked playlist", async () => {
     testBoundary.aggregate = aggregateWithUnavailableLikedTrack();
     const user = userEvent.setup();
@@ -807,6 +870,7 @@ describe("App UI integration", () => {
       expect(document.activeElement).toBe(dialog);
     });
     expect(dialog.tabIndex).toBe(-1);
+    expect(testBoundary.scrollCurrentPlaybackQueueItemIntoView).toHaveBeenCalledWith(dialog);
     expect(screen.queryByRole("button", { name: "关闭播放队列" })).toBeNull();
     await expectNoHeadlessAccessibilityViolations(container);
 

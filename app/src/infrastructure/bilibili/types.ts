@@ -336,6 +336,11 @@ export interface ResolveAudioRequest {
   readonly cid: number;
 }
 
+export interface PreparedAudioPlayback {
+  readonly sessionId: string;
+  readonly playback: AudioPlaybackInfo;
+}
+
 export interface RelatedVideosRequest {
   readonly seedBvid: string;
 }

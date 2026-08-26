@@ -28,7 +28,7 @@ Amadeus 是一个 local-first、跨平台的非官方 Bilibili 音乐客户端�
 
 ## 当前状态
 
-项目处于 `0.1.0` 开发阶段：macOS 11+ Universal 是主要开发目标；Windows 支持仍为
+项目处于 `0.1.0-alpha.2` 开发阶段：macOS 11+ Universal 是主要开发目标；Windows 支持仍为
 实验性，必须经过 GitHub Actions 和真实设备验证。Bilibili 是非公开稳定契约，搜索、播放
 和登录能力可能因远端接口或风控变化而失效。
 

@@ -340,6 +340,13 @@ pub struct AudioPlaybackInfo {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PreparedAudioPlayback {
+    pub session_id: String,
+    pub playback: AudioPlaybackInfo,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AudioStream {
     pub id: u32,
     pub base_url: String,

@@ -1,6 +1,6 @@
 [package]
 name = "amadeus"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 description = "Amadeus cross-platform Bilibili music client"
 authors = ["Amadeus1P048596"]
 license = "AGPL-3.0-only"
@@ -30,7 +30,7 @@ serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 getrandom = "0.3"
 url = "2"
 dirs = "6"
@@ -42,6 +42,10 @@ zeroize = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.1", default-features = false, features = ["keychain"] }
+objc2 = "0.6.4"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAsset", "AVPlayer", "AVPlayerItem", "objc2-core-media"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
 souvlaki = { version = "0.8.3", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
