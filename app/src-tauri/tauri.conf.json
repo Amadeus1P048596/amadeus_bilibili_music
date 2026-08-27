@@ -30,6 +30,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": [
+      "fonts/DSEG7ClassicMini-Bold.ttf",
+      "fonts/DSEG-LICENSE.txt"
+    ],
     "macOS": {
       "minimumSystemVersion": "11.0",
       "signingIdentity": "-"
